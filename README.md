@@ -4,6 +4,8 @@
 
 > 运行平台：**macOS · Apple 芯片（M1/M2/M3/M4/M5）**
 
+> 版本状态：当前正式版是 **Mac 版**。`windows/` 目录只是 Windows 实验验证脚本，还不是完整 Windows 版。
+
 ---
 
 ## 功能一览
@@ -17,7 +19,8 @@
 | 📸 **截图标注** | `⌥A` | 智能检测窗口/界面元素（鼠标移到哪高亮哪、单击截取，`空格`切窗口/元素），或拖拽框选 → 画框/箭头/笔/荧光/打码/文字 → 钉图 / 提字(OCR) / 翻译 / 保存 / 复制 |
 | 📜 **长截图** | `⌥L` | 框选正文那栏 → 自动向下滚动连拍 → 拼成一张长图 → 标注 |
 | 🎬 **录屏** | `⌥R` | 框选区域或整屏录成视频；再按一次 / 点菜单栏 🔴 / `Esc` 停止 |
-| 📦 **截图·录屏 收集** | `⌥G` | 右侧抽屉，集中查看所有截图和录屏，可复制 / 播放 / 删除 |
+| 🎞 **GIF录制** | `⌥⇧G` | 框选区域或整屏录成 GIF 动图，默认最长 10 秒，适合表情包/短演示 |
+| 📦 **截图·录屏 收集** | `⌥G` | 右侧抽屉，集中查看所有截图、录屏和 GIF，可复制 / 播放 / 删除 |
 | ⚙️ **控制面板** | 菜单栏 🤖 | 开关功能、改快捷键、选并下载大模型 |
 
 > 所有快捷键都能在控制面板里改。
@@ -32,7 +35,7 @@
 ```
 
 - **快捷键引擎**：[Hammerspoon](https://www.hammerspoon.org/)（免费）。负责监听快捷键、检测窗口/元素、把结果粘到光标。
-- **截图/标注/长截图/录屏**：自带的原生程序（`screenshot/AIShot.app` + `screenshot/stitch`，Swift 编译）+ 系统 `screencapture`。
+- **截图/标注/长截图/录屏/GIF**：自带的原生程序（`screenshot/AIShot.app` + `screenshot/stitch`，Swift 编译）+ 系统 `screencapture`；GIF 由项目内 `bin/ffmpeg` 本地转码生成。
 - **文本大脑**：本地 [Ollama](https://ollama.com) + Qwen3 系列模型（大小可在控制面板按内存自选下载）。
 - **语音转文字**：SenseVoice Small（中文强、小而快）+ sherpa-onnx，全本地。
 - 全部本地运行，除了**第一次下大模型**和**更新时拉一下新代码**外，不需要联网。
@@ -79,6 +82,22 @@ echo 'dofile(os.getenv("HOME") .. "/Hui/ai-toolkit/hammerspoon/init.lua")' >> ~/
 
 ---
 
+## 开发 / 测试版
+
+正式版默认只开放快捷键和菜单栏入口。调试用的 `hammerspoon://...` URL 入口默认关闭，避免普通用户误触发测试流程。
+
+如果你在本机做自动化验证，可以把 `config.json` 里的：
+
+```json
+"developer": {
+  "url_triggers": true
+}
+```
+
+打开后重载 Hammerspoon，再使用 `open "hammerspoon://longshot"`、`open "hammerspoon://detecttest"` 等测试入口。
+
+---
+
 ## 目录结构
 
 | 路径 | 作用 |
@@ -91,6 +110,7 @@ echo 'dofile(os.getenv("HOME") .. "/Hui/ai-toolkit/hammerspoon/init.lua")' >> ~/
 | `ui/server.py` · `dashboard.html` · `tray.html` | 控制面板 + 截图收集架（本地网页，端口 7799） |
 | `config.json` | 配置：模型、快捷键、文本预设、更新源 |
 | `setup/` | 依赖安装、生成分享安装包、发布到 GitHub 等脚本 |
+| `windows/` | Windows 实验验证脚本：目前只检查 Python + Ollama + 大模型基础链路 |
 | `bin/` `models/` `.venv/` | ffmpeg / 语音模型 / Python 环境（体积大，不进 git，由安装脚本就地准备） |
 
 ---

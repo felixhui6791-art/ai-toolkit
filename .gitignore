@@ -6,9 +6,22 @@ logs/
 wheels/
 *.wav
 *.mov
+*.mp4
+*.m4v
+*.gif
 *.tiff
+*.log
+*.tmp
+*.zip
+*.tar
+*.tar.gz
+*.tar.bz2
 .DS_Store
 __pycache__/
+.claude/
+.longshot_test.html
+PRODUCT_LOG.md
+*.dSYM/
 
 # 编译好的截图程序 / 拼接器要进仓库（朋友更新时直接拿到，不用装 Xcode），所以不忽略它们：
 #   screenshot/AIShot.app  和  screenshot/stitch  都跟进 git。

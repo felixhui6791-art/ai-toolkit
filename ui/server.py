@@ -20,8 +20,9 @@ THUMB_DIR = "/tmp/aishot_thumbs"                          # 录屏封面缩略�
 AISHOT = os.path.join(PROJ, "screenshot", "AIShot.app", "Contents", "MacOS", "aishot")
 IMG_EXT = (".png", ".jpg", ".jpeg", ".tiff")
 VID_EXT = (".mov", ".mp4", ".m4v")
+GIF_EXT = (".gif",)
 CTYPE = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".tiff": "image/tiff",
-         ".mov": "video/quicktime", ".mp4": "video/mp4", ".m4v": "video/x-m4v"}
+         ".mov": "video/quicktime", ".mp4": "video/mp4", ".m4v": "video/x-m4v", ".gif": "image/gif"}
 
 _dur_cache = {}
 
@@ -80,6 +81,9 @@ def list_shots():
             if n.lower().endswith(VID_EXT):
                 p = os.path.join(REC_LIB, n)
                 items.append({"name": n, "ts": os.path.getmtime(p), "kind": "video", "dur": video_dur(p)})
+            elif n.lower().endswith(GIF_EXT):
+                p = os.path.join(REC_LIB, n)
+                items.append({"name": n, "ts": os.path.getmtime(p), "kind": "gif"})
     items.sort(key=lambda x: x["ts"], reverse=True)   # 新的在前
     return items
 

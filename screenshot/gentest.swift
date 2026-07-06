@@ -48,7 +48,7 @@ let fbpr = W * 4
 for (i, o) in offs.enumerated() {
     var fbuf = [UInt8](repeating: 255, count: fbpr * H)
     for r in 0..<H {
-        let src = (o + (H - 1 - r)) * bpr      // 行序翻转，抵消 CG 左下原点 → 保存出来可视顶=页面第 off 行
+        let src = (o + r) * bpr                // 自然行序(行0=帧顶)，与 screencapture 帧一致；旧版这里翻转行序配旧拼接器
         let dst = r * fbpr
         fbuf.replaceSubrange(dst..<dst + fbpr, with: buf[src..<src + fbpr])
     }

@@ -61,7 +61,7 @@ func showResult(_ title: String, _ text: String) {
 enum Tool { case none, rect, arrow, pen, highlighter, mosaic, text, eraser }
 struct Annotation { var tool: Tool; var color: NSColor; var width: CGFloat
     var rect: CGRect = .zero; var points: [CGPoint] = []; var p0: CGPoint = .zero; var p1: CGPoint = .zero
-    var text: String = ""; var fontSize: CGFloat = 20 }
+    var text: String = ""; var fontSize: CGFloat = 20; var cache: NSImage?; var cacheRect: CGRect = .zero }
 
 // ===================================================================
 //  ShotView：定格全屏图 + 选区(可调整) + 标注，全部一层完成
@@ -73,7 +73,9 @@ class ShotView: NSView, NSTextFieldDelegate {
     enum Handle { case none, move, tl, tr, bl, br, t, b, l, r }
     var anns: [Annotation] = []; var undoStack: [[Annotation]] = []; var redoStack: [[Annotation]] = []
     var cur: Annotation?
-    var tool: Tool = .none; var color: NSColor = .systemRed; var width: CGFloat = 4
+    var tool: Tool = .none; var color: NSColor = .systemRed; var width: CGFloat = 4; var mosaicWidth: CGFloat = 32
+    enum EraserMode { case whole, partial }
+    var eraserMode: EraserMode = .whole; var eraserWidth: CGFloat = 24; var didEraseWhole = false
     enum Mode { case idle, creatingSel, movingSel, resizing, drawing, erasing }
     var mode: Mode = .idle; var dragHandle: Handle = .none
     var dragMouse: CGPoint = .zero; var dragRect: CGRect = .zero; var createOrigin: CGPoint = .zero
@@ -87,6 +89,7 @@ class ShotView: NSView, NSTextFieldDelegate {
     var editor = false       // 长图编辑器模式：整张图为画布，无变暗/无框选，只标注
     var dupes: [(y: Int, off: Int)] = []   // 可疑接缝位置(编辑器画橙色提示横线)
     lazy var bitmap: NSBitmapImageRep? = { guard let t = image.tiffRepresentation else { return nil }; return NSBitmapImageRep(data: t) }()
+    var mosaicSmallImage: NSImage?
 
     init(frame: NSRect, image: NSImage) { self.image = image; super.init(frame: frame) }
     required init?(coder: NSCoder) { fatalError() }
@@ -147,7 +150,7 @@ class ShotView: NSView, NSTextFieldDelegate {
             guard a.points.count > 1 else { break }; a.color.withAlphaComponent(0.35).setStroke()
             let p = NSBezierPath(); p.lineWidth = a.width*5*rScale; p.lineCapStyle = .round; p.lineJoinStyle = .round
             p.move(to: sclP(a.points[0])); for q in a.points.dropFirst() { p.line(to: sclP(q)) }; p.stroke()
-        case .mosaic: drawMosaic(a.rect)
+        case .mosaic: drawMosaicStroke(a)
         case .text: a.text.draw(at: sclP(a.p0), withAttributes: [.font: NSFont.boldSystemFont(ofSize: a.fontSize*rScale), .foregroundColor: a.color])
         case .none, .eraser: break
         }
@@ -157,6 +160,70 @@ class ShotView: NSView, NSTextFieldDelegate {
         let ang = atan2(to.y-from.y, to.x-from.x), len = max(12, lw*4)
         for da in [CGFloat.pi*0.83, -CGFloat.pi*0.83] { p.move(to: to); p.line(to: CGPoint(x: to.x+cos(ang+da)*len, y: to.y+sin(ang+da)*len)) }
         p.stroke()
+    }
+    func mosaicBrushSize(_ w: CGFloat) -> CGFloat { w }
+    func ensureMosaicSmallImage() -> NSImage? {
+        if let im = mosaicSmallImage { return im }
+        guard let cg = imageCG else { return nil }
+        let block: CGFloat = 14
+        let sw = max(1, Int(CGFloat(cg.width) / block)), sh = max(1, Int(CGFloat(cg.height) / block))
+        guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: sw, pixelsHigh: sh, bitsPerSample: 8, samplesPerPixel: 4,
+              hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { return nil }
+        if let ctx = NSGraphicsContext(bitmapImageRep: rep) {
+            NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = ctx; ctx.imageInterpolation = .medium
+            NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height)).draw(in: NSRect(x: 0, y: 0, width: sw, height: sh))
+            NSGraphicsContext.restoreGraphicsState()
+        }
+        let im = NSImage(size: NSSize(width: sw, height: sh)); im.addRepresentation(rep); mosaicSmallImage = im; return im
+    }
+    func drawMosaicSourceAligned() {
+        guard let im = ensureMosaicSmallImage() else { return }
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current?.imageInterpolation = .none
+        im.draw(in: NSRect(x: -rOff.x * rScale, y: -rOff.y * rScale, width: bounds.width * rScale, height: bounds.height * rScale))
+        NSGraphicsContext.restoreGraphicsState()
+    }
+    func drawMosaicStroke(_ a: Annotation) {
+        if a.points.isEmpty { return }
+        let d = mosaicBrushSize(a.width) * rScale
+        NSGraphicsContext.saveGraphicsState()
+        if a.points.count == 1 {
+            NSBezierPath(ovalIn: NSRect(x: sclP(a.points[0]).x - d/2, y: sclP(a.points[0]).y - d/2, width: d, height: d)).addClip()
+        } else {
+            let p = NSBezierPath(); p.lineWidth = d; p.lineCapStyle = .round; p.lineJoinStyle = .round
+            p.move(to: sclP(a.points[0])); for q in a.points.dropFirst() { p.line(to: sclP(q)) }
+            let fillPath = NSBezierPath(cgPath: p.cgPath.copy(strokingWithWidth: d, lineCap: .round, lineJoin: .round, miterLimit: 10))
+            fillPath.addClip()
+        }
+        drawMosaicSourceAligned()
+        NSGraphicsContext.restoreGraphicsState()
+    }
+    func mosaicBounds(_ a: Annotation) -> CGRect {
+        let d = mosaicBrushSize(a.width)
+        if a.points.isEmpty { return a.rect }
+        var r = CGRect.null
+        for p in a.points { r = r.union(CGRect(origin: p, size: .zero)) }
+        return r.insetBy(dx: -d/2 - 2, dy: -d/2 - 2)
+    }
+    func cacheMosaic(_ a: Annotation) -> Annotation {
+        guard a.tool == .mosaic, !a.points.isEmpty else { return a }
+        var b = a; let oldScale = rScale, oldOff = rOff
+        let r = mosaicBounds(a)
+        let out = NSImage(size: r.size)
+        out.lockFocusFlipped(true)
+        rScale = 1; rOff = r.origin
+        drawMosaicStroke(a)
+        rScale = oldScale; rOff = oldOff
+        out.unlockFocus()
+        b.cache = out; b.cacheRect = r
+        return b
+    }
+    func drawMosaicPreview(_ a: Annotation) {
+        guard !a.points.isEmpty else { return }
+        let d = mosaicBrushSize(a.width)
+        NSColor.black.withAlphaComponent(0.18).setStroke()
+        let p = NSBezierPath(); p.lineWidth = max(2, d * 0.18) * rScale; p.lineCapStyle = .round; p.lineJoinStyle = .round
+        p.move(to: sclP(a.points[0])); for q in a.points.dropFirst() { p.line(to: sclP(q)) }; p.stroke()
     }
     func drawMosaic(_ vr: CGRect) {
         guard let cg = imageCG, vr.width > 2, vr.height > 2 else { return }
@@ -175,11 +242,56 @@ class ShotView: NSView, NSTextFieldDelegate {
         NSGraphicsContext.current?.imageInterpolation = .none; small.draw(in: scl(vr)); NSGraphicsContext.current?.imageInterpolation = .default
     }
 
+    func drawEraseStroke(_ a: Annotation) {
+        guard !a.points.isEmpty else { return }
+        let old = NSGraphicsContext.current?.compositingOperation
+        NSGraphicsContext.current?.compositingOperation = .clear
+        let d = a.width * rScale
+        if a.points.count == 1 {
+            NSColor.black.setFill()
+            NSBezierPath(ovalIn: NSRect(x: sclP(a.points[0]).x - d/2, y: sclP(a.points[0]).y - d/2, width: d, height: d)).fill()
+        } else {
+            NSColor.black.setStroke()
+            let p = NSBezierPath(); p.lineWidth = d; p.lineCapStyle = .round; p.lineJoinStyle = .round
+            p.move(to: sclP(a.points[0])); for q in a.points.dropFirst() { p.line(to: sclP(q)) }; p.stroke()
+        }
+        NSGraphicsContext.current?.compositingOperation = old ?? .sourceOver
+    }
+    func drawAnnotationStack(_ items: [Annotation]) {
+        guard let ctx = NSGraphicsContext.current else { for a in items where a.tool != .eraser { drawOne(a) }; return }
+        let layered = items.contains { $0.tool == .eraser }
+        if layered { ctx.cgContext.beginTransparencyLayer(auxiliaryInfo: nil) }
+        for a in items { a.tool == .eraser ? drawEraseStroke(a) : drawOne(a) }
+        if layered { ctx.cgContext.endTransparencyLayer() }
+    }
+    func drawCurrentAnnotations() {
+        var items = anns
+        if let c = cur { items.append(c) }
+        drawAnnotationStack(items)
+    }
+    func drawEraserCursor() {
+        guard tool == .eraser, eraserMode == .partial, hasCursor else { return }
+        let d = eraserWidth
+        NSColor.white.withAlphaComponent(0.9).setStroke()
+        let p = NSBezierPath(ovalIn: NSRect(x: cursor.x - d/2, y: cursor.y - d/2, width: d, height: d)); p.lineWidth = 1.5; p.stroke()
+    }
+
+    func drawEraserHint() {
+        guard tool == .eraser else { return }
+        let mode = eraserMode == .whole ? "整条删除" : "局部擦除"
+        let text = "橡皮：\(mode)  ·  Tab 切换模式"
+        let attr: [NSAttributedString.Key: Any] = [.font: NSFont.boldSystemFont(ofSize: 14), .foregroundColor: NSColor.white]
+        let sz = text.size(withAttributes: attr)
+        let r = NSRect(x: 18, y: bounds.height - 48, width: sz.width + 24, height: 32)
+        NSColor(white: 0.05, alpha: 0.78).setFill(); NSBezierPath(roundedRect: r, xRadius: 10, yRadius: 10).fill()
+        text.draw(at: NSPoint(x: r.minX + 12, y: r.minY + 8), withAttributes: attr)
+    }
+
     override func draw(_ dirty: NSRect) {
         image.draw(in: bounds)
         if editor {                                   // 编辑器模式：整图为画布，直接画标注，无变暗/控制点/放大镜
             rScale = 1; rOff = .zero
-            for a in anns { drawOne(a) }; if let c = cur { drawOne(c) }
+            drawCurrentAnnotations()
             // 在可疑接缝位置画橙色提示横线 + 右侧 chip 标记
             for d in dupes {
                 let yy = CGFloat(d.y), oh = CGFloat(d.off)
@@ -207,7 +319,7 @@ class ShotView: NSView, NSTextFieldDelegate {
             NSRect(x: sel.maxX, y: sel.minY, width: bounds.width - sel.maxX, height: sel.height).fill()
             rScale = 1; rOff = .zero
             NSGraphicsContext.saveGraphicsState(); NSBezierPath(rect: sel).addClip()
-            for a in anns { drawOne(a) }; if let c = cur { drawOne(c) }
+            drawCurrentAnnotations()
             NSGraphicsContext.restoreGraphicsState()
             NSColor.systemBlue.setStroke(); let bp = NSBezierPath(rect: sel); bp.lineWidth = 2; bp.stroke()
             NSColor.white.setFill()
@@ -223,6 +335,8 @@ class ShotView: NSView, NSTextFieldDelegate {
             banner.draw(at: NSPoint(x: bounds.midX - sz.width / 2, y: 22), withAttributes: at)
         }
         if tool == .none && hasCursor { drawLoupe() }
+        drawEraserCursor()
+        drawEraserHint()
     }
 
     func colorAt(_ p: CGPoint) -> NSColor? {
@@ -282,14 +396,22 @@ class ShotView: NSView, NSTextFieldDelegate {
     func hit(_ a: Annotation, _ p: CGPoint) -> Bool {
         switch a.tool {
         case .rect: return abs(a.rect.minX-p.x) < 8 || abs(a.rect.maxX-p.x) < 8 || abs(a.rect.minY-p.y) < 8 || abs(a.rect.maxY-p.y) < 8
-        case .mosaic: return a.rect.contains(p)
+        case .mosaic:
+            if a.points.isEmpty { return a.rect.contains(p) }
+            let r = mosaicBrushSize(a.width) / 2 + 8
+            if a.points.contains(where: { hypot($0.x-p.x, $0.y-p.y) <= r }) { return true }
+            if a.points.count > 1 {
+                for i in 1..<a.points.count where distSeg(p, a.points[i - 1], a.points[i]) <= r { return true }
+            }
+            return false
         case .pen, .highlighter: return a.points.contains { hypot($0.x-p.x, $0.y-p.y) < a.width*2 + 8 }
         case .arrow: return distSeg(p, a.p0, a.p1) < a.width + 8
         case .text: return CGRect(x: a.p0.x, y: a.p0.y - a.fontSize, width: 220, height: a.fontSize*1.5).contains(p)
         default: return false
         }
     }
-    func eraseAt(_ p: CGPoint) { let n = anns.count; anns.removeAll { hit($0, p) }; if anns.count != n { needsDisplay = true } }
+    @discardableResult
+    func eraseAt(_ p: CGPoint) -> Bool { let n = anns.count; anns.removeAll { hit($0, p) }; let changed = anns.count != n; if changed { needsDisplay = true }; return changed }
 
     // —— 鼠标 ——
     override func mouseDown(with e: NSEvent) {
@@ -304,11 +426,14 @@ class ShotView: NSView, NSTextFieldDelegate {
             if editor { break }                       // 编辑器模式无框选操作（滚动条/触控板翻页）
             if hasSel && sel.contains(p) { mode = .movingSel; dragMouse = p; dragRect = sel }
             else { mode = .creatingSel; createOrigin = p; sel = CGRect(origin: p, size: .zero); hasSel = true }
-        case .eraser: pushUndo(); mode = .erasing; eraseAt(p)
+        case .eraser:
+            pushUndo(); mode = .erasing
+            if eraserMode == .whole { didEraseWhole = eraseAt(p) }
+            else { cur = Annotation(tool: .eraser, color: .clear, width: eraserWidth); cur?.points = [p] }
         case .text: startText(at: p)
         default:
-            pushUndo(); mode = .drawing; cur = Annotation(tool: tool, color: color, width: width)
-            if tool == .pen || tool == .highlighter { cur?.points = [p] } else { cur?.p0 = p; cur?.p1 = p; cur?.rect = CGRect(origin: p, size: .zero) }
+            pushUndo(); mode = .drawing; cur = Annotation(tool: tool, color: color, width: tool == .mosaic ? mosaicWidth : width)
+            if tool == .pen || tool == .highlighter || tool == .mosaic { cur?.points = [p] } else { cur?.p0 = p; cur?.p1 = p; cur?.rect = CGRect(origin: p, size: .zero) }
         }
         needsDisplay = true
     }
@@ -322,10 +447,19 @@ class ShotView: NSView, NSTextFieldDelegate {
         case .drawing:
             if var c = cur {
                 if tool == .pen || tool == .highlighter { c.points.append(p) }
+                else if tool == .mosaic {
+                    let minStep = max(2, mosaicBrushSize(c.width) * 0.18)
+                    if let last = c.points.last, hypot(p.x-last.x, p.y-last.y) >= minStep { c.points.append(p) }
+                }
                 else { c.p1 = p; c.rect = CGRect(x: min(c.p0.x, p.x), y: min(c.p0.y, p.y), width: abs(p.x - c.p0.x), height: abs(p.y - c.p0.y)) }
                 cur = c
             }
-        case .erasing: eraseAt(p)
+        case .erasing:
+            if eraserMode == .whole { if eraseAt(p) { didEraseWhole = true } }
+            else if var c = cur {
+                let minStep = max(2, c.width * 0.18)
+                if let last = c.points.last, hypot(p.x-last.x, p.y-last.y) >= minStep { c.points.append(p); cur = c }
+            }
         default: break
         }
         needsDisplay = true
@@ -335,11 +469,17 @@ class ShotView: NSView, NSTextFieldDelegate {
         case .creatingSel, .movingSel, .resizing: sel = norm(sel); onSelChanged?()
         case .drawing:
             if let c = cur { var keep = true
-                if c.tool == .rect || c.tool == .mosaic { keep = c.rect.width > 3 && c.rect.height > 3 }
+                if c.tool == .rect { keep = c.rect.width > 3 && c.rect.height > 3 }
+                else if c.tool == .mosaic { keep = !c.points.isEmpty }
                 else if c.tool == .arrow { keep = hypot(c.p1.x-c.p0.x, c.p1.y-c.p0.y) > 5 }
                 else if c.tool == .pen || c.tool == .highlighter { keep = c.points.count > 1 }
                 if keep { anns.append(c) } else if !undoStack.isEmpty { undoStack.removeLast() } }
             cur = nil
+        case .erasing:
+            if eraserMode == .partial {
+                if let c = cur, !c.points.isEmpty { anns.append(c) } else if !undoStack.isEmpty { undoStack.removeLast() }
+                cur = nil
+            } else if !didEraseWhole, !undoStack.isEmpty { undoStack.removeLast() }
         default: break
         }
         mode = .idle; needsDisplay = true
@@ -347,6 +487,7 @@ class ShotView: NSView, NSTextFieldDelegate {
     override func keyDown(with e: NSEvent) {
         if e.keyCode == 53 { NSApp.terminate(nil); return }   // ESC
         if selectOnly && (e.keyCode == 36 || e.keyCode == 76) { confirmSelectOnly(); return }   // 回车确认
+        if e.keyCode == 48, tool == .eraser { eraserMode = eraserMode == .whole ? .partial : .whole; needsDisplay = true; return }   // Tab：橡皮整条/局部切换
         if (e.charactersIgnoringModifiers ?? "").lowercased() == "c", tool == .none, let c = colorAt(cursor) {
             NSPasteboard.general.clearContents(); NSPasteboard.general.setString(colorString(c), forType: .string)
             copiedFlash = true; needsDisplay = true
@@ -385,7 +526,7 @@ class ShotView: NSView, NSTextFieldDelegate {
         let out = NSImage(size: NSSize(width: pr.width, height: pr.height)); out.lockFocusFlipped(true)
         NSImage(cgImage: cropped, size: NSSize(width: pr.width, height: pr.height)).draw(in: NSRect(x: 0, y: 0, width: pr.width, height: pr.height))
         rScale = sc; rOff = sel.origin
-        for a in anns { drawOne(a) }
+        drawAnnotationStack(anns)
         rScale = 1; rOff = .zero
         out.unlockFocus(); return out
     }
@@ -394,6 +535,7 @@ class ShotView: NSView, NSTextFieldDelegate {
 // ===== 钉图窗口 =====
 class PinView: NSImageView {
     var anchor: NSPoint = .zero
+    var baseSize: NSSize = .zero                                // 钉住时的原始尺寸(双指轻点两下恢复)
     override var acceptsFirstResponder: Bool { true }
     override func acceptsFirstMouse(for e: NSEvent?) -> Bool { true }
     override func mouseDown(with e: NSEvent) {
@@ -406,6 +548,28 @@ class PinView: NSImageView {
         anchor = now
     }
     override func rightMouseDown(with e: NSEvent) { NSApp.terminate(nil) }  // 右键关闭
+    // 以 p(全局坐标)为锚点把窗口缩放 scale 倍；缩放上下限防止丢失或占满屏
+    func zoomPin(by scale: CGFloat, around p: NSPoint) {
+        guard let w = window, w.frame.width > 0, w.frame.height > 0 else { return }
+        let f = w.frame
+        let scrW = (w.screen ?? NSScreen.main)?.frame.width ?? 2000
+        var s = scale
+        s = max(s, 48 / f.width, 32 / f.height)                 // 最小别小于 48×32 点(不然找不到/点不中)
+        s = min(s, scrW * 3 / f.width)                          // 最大 3 倍屏宽
+        let newW = f.width * s, newH = f.height * s
+        let rx = (p.x - f.origin.x) / f.width                   // 锚点在窗口内的相对位置，缩放后保持不动
+        let ry = (p.y - f.origin.y) / f.height
+        w.setFrame(NSRect(x: p.x - rx * newW, y: p.y - ry * newH, width: newW, height: newH), display: true)
+    }
+    override func magnify(with e: NSEvent) {                    // 触控板双指捏合 = 缩放(以光标为锚)
+        zoomPin(by: 1 + e.magnification, around: NSEvent.mouseLocation)
+    }
+    override func smartMagnify(with e: NSEvent) {               // 双指轻点两下 = 恢复原始大小
+        guard let w = window, baseSize.width > 0 else { return }
+        let c = NSPoint(x: w.frame.midX, y: w.frame.midY)
+        w.setFrame(NSRect(x: c.x - baseSize.width / 2, y: c.y - baseSize.height / 2,
+                          width: baseSize.width, height: baseSize.height), display: true, animate: true)
+    }
 }
 class PinWindow: NSWindow {
     override var canBecomeKey: Bool { true }
@@ -414,7 +578,11 @@ class PinWindow: NSWindow {
     init(image: NSImage, at: NSRect) {
         super.init(contentRect: at, styleMask: [.borderless], backing: .buffered, defer: false)
         level = .statusBar; hasShadow = true; backgroundColor = .clear; isOpaque = false
+        // 跟随所有空间(含全屏 App 上方)：钉图本来就该悬浮在任何界面之上；
+        // 没有 fullScreenAuxiliary 的窗口出现时，macOS 会把用户踢出全屏空间跳回桌面
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         let iv = PinView(frame: NSRect(origin: .zero, size: at.size)); iv.image = image; iv.imageScaling = .scaleAxesIndependently
+        iv.baseSize = at.size
         contentView = iv
         setFrame(at, display: true)
     }
@@ -440,6 +608,8 @@ class ShotWindow: NSWindow {
         shot = ShotView(frame: NSRect(origin: .zero, size: screen.frame.size), image: image)
         super.init(contentRect: screen.frame, styleMask: [.borderless], backing: .buffered, defer: false)
         level = .screenSaver; isOpaque = true; backgroundColor = .black; hasShadow = false
+        // 允许出现在全屏 App 的空间里：否则在全屏软件里截图，标注界面一打开就把用户踢回桌面空间
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         contentView = shot
         shot.selectOnly = selectOnly
         if !selectOnly {
@@ -513,11 +683,11 @@ class ShotWindow: NSWindow {
     @objc func pickTool(_ b: NSButton) {
         let t = tagTool[b.tag] ?? .none; shot.tool = t
         for (tag, btn) in toolBtns { btn.contentTintColor = (tag == b.tag) ? .systemBlue : .darkGray }
-        subPill.isHidden = !(t == .rect || t == .arrow || t == .pen || t == .highlighter || t == .text)
+        subPill.isHidden = !(t == .rect || t == .arrow || t == .pen || t == .highlighter || t == .mosaic || t == .text || (t == .eraser && shot.eraserMode == .partial))
         layoutBars()
     }
     @objc func pickColor(_ b: NSButton) { if b.tag < colorList.count { shot.color = colorList[b.tag] } }
-    @objc func pickWidth(_ b: NSButton) { shot.width = [2.0, 4.0, 8.0][b.tag] }
+    @objc func pickWidth(_ b: NSButton) { if shot.tool == .eraser && shot.eraserMode == .partial { shot.eraserWidth = [12.0, 24.0, 48.0][b.tag] } else if shot.tool == .mosaic { shot.mosaicWidth = [18.0, 32.0, 56.0][b.tag] } else { shot.width = [2.0, 4.0, 8.0][b.tag] } }
     @objc func doUndo() { shot.undo() }
     @objc func doRedo() { shot.redo() }
     @objc func doCancel() { NSApp.terminate(nil) }
@@ -626,6 +796,8 @@ class EditorWindow: NSWindow {
         let rect = NSRect(x: vis.midX - winW / 2, y: vis.midY - winH / 2, width: winW, height: winH)
         super.init(contentRect: rect, styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
         title = "长图标注 — 画框 / 打码 / 文字，完成后保存或复制"
+        // 长图编辑器也允许叠在全屏 App 的空间上打开，不把用户踢回桌面
+        collectionBehavior = [.fullScreenAuxiliary, .moveToActiveSpace]
         let content = NSView(frame: NSRect(origin: .zero, size: rect.size))
 
         scrollView = NSScrollView(frame: NSRect(x: 0, y: 0, width: winW, height: winH - barH))
@@ -707,7 +879,7 @@ class EditorWindow: NSWindow {
         for (tag, btn) in toolBtns { btn.contentTintColor = (tag == b.tag) ? .systemBlue : .darkGray }
     }
     @objc func pickColor(_ b: NSButton) { if b.tag < colorList.count { shot.color = colorList[b.tag] } }
-    @objc func pickWidth(_ b: NSButton) { shot.width = [2.0, 4.0, 8.0][b.tag] }
+    @objc func pickWidth(_ b: NSButton) { if shot.tool == .eraser && shot.eraserMode == .partial { shot.eraserWidth = [12.0, 24.0, 48.0][b.tag] } else if shot.tool == .mosaic { shot.mosaicWidth = [18.0, 32.0, 56.0][b.tag] } else { shot.width = [2.0, 4.0, 8.0][b.tag] } }
     @objc func doUndo() { shot.undo() }
     @objc func doRedo() { shot.redo() }
     @objc func doSave() {
@@ -792,8 +964,27 @@ class EditorWindow: NSWindow {
 class AppDelegate: NSObject, NSApplicationDelegate {
     var win: ShotWindow?
     var editWin: EditorWindow?
+    var pinWin: PinWindow?
     func applicationDidFinishLaunching(_ n: Notification) {
         let args = CommandLine.arguments
+        // 自动化验证用：--pintest <png> 钉出图片→程序化缩放两次→恢复原始大小，逐步打印窗口 frame 后退出
+        if let i = args.firstIndex(of: "--pintest"), i+1 < args.count, let img = NSImage(contentsOfFile: args[i+1]) {
+            let at = NSRect(x: 600, y: 400, width: 400, height: 300)
+            let w = PinWindow(image: img, at: at)
+            w.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true); self.pinWin = w
+            let pv = w.contentView as! PinView
+            func fr(_ tag: String) { let f = w.frame; print("\(tag): x=\(Int(f.origin.x)) y=\(Int(f.origin.y)) w=\(Int(f.width)) h=\(Int(f.height))") }
+            fr("初始")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                pv.zoomPin(by: 1.5, around: NSPoint(x: at.midX, y: at.midY)); fr("放大1.5x(中心锚)")
+                pv.zoomPin(by: 0.4, around: NSPoint(x: at.midX, y: at.midY)); fr("缩小0.4x(中心锚)")
+                pv.zoomPin(by: 0.01, around: NSPoint(x: at.midX, y: at.midY)); fr("极限缩小(应被钳住)")
+                pv.zoomPin(by: 999, around: NSPoint(x: at.midX, y: at.midY)); fr("极限放大(应被钳住)")
+                pv.smartMagnify(with: NSEvent())
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { fr("双指双击恢复"); NSApp.terminate(nil) }
+            }
+            return
+        }
         if let i = args.firstIndex(of: "--edit"), i+1 < args.count, FileManager.default.fileExists(atPath: args[i+1]),
            let img = NSImage(contentsOfFile: args[i+1]) {
             let w = EditorWindow(image: img, savePath: args[i+1])
@@ -837,5 +1028,7 @@ if CommandLine.arguments.contains("--trash") {
 let app = NSApplication.shared
 let delegate = AppDelegate()
 app.delegate = delegate
-app.setActivationPolicy(.regular)
+// .accessory(辅助应用)：仍可激活、窗口仍可接键盘，但不进 Dock/⌘Tab，
+// 更关键的是激活时 macOS 不会把用户切出全屏 App 的空间(.regular 会——"全屏里截图跳回桌面"的根因)
+app.setActivationPolicy(.accessory)
 app.run()

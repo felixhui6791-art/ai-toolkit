@@ -88,7 +88,7 @@
 
 <script>
 let STATE = null;
-const TOOL_ORDER = ["dictation","translate","polish","summarize","screenshot","longshot"];
+const TOOL_ORDER = ["dictation","translate","polish","summarize","screenshot","longshot","record","gif"];
 const SPEECH_OPTS = [
   ["sensevoice-small","SenseVoice Small（推荐·中文强·小而快·本地）"]
 ];
@@ -110,7 +110,7 @@ async function load(){
   document.getElementById("status").innerHTML =
     pill(ol.running ? "Ollama 运行中" : "Ollama 未运行", ol.running?"on":"off") +
     pill(d.whisper ? "语音引擎 已装" : "语音引擎 待装", d.whisper?"on":"warn") +
-    pill(d.ffmpeg ? "录音组件 已装" : "录音组件 待装", d.ffmpeg?"on":"warn") +
+    pill(d.ffmpeg ? "音视频组件 已装" : "音视频组件 待装", d.ffmpeg?"on":"warn") +
     pill(d.hammerspoon ? "快捷键引擎 已装" : "快捷键引擎 待装", d.hammerspoon?"on":"warn");
 
   const tools = STATE.config.tools || {};
@@ -121,6 +121,7 @@ async function load(){
       <div class="meta"><div class="name">${t.name}</div><div class="desc">${t.desc||""}</div></div>
       <div class="ctrl">
         <input class="hk" id="hk-${k}" value="${t.hotkey||""}" />
+        ${t.kind==="gif" ? `<input class="hk" style="width:58px" id="max-${k}" value="${t.max_seconds||10}" title="最长秒数" />` : ""}
         <label class="switch"><input type="checkbox" id="en-${k}" ${t.enabled?"checked":""}><span class="slider"></span></label>
       </div></div>`;
   }).join("");
@@ -166,6 +167,7 @@ async function save(){
   TOOL_ORDER.filter(k=>cfg.tools[k]).forEach(k=>{
     cfg.tools[k].hotkey = document.getElementById("hk-"+k).value.trim();
     cfg.tools[k].enabled = document.getElementById("en-"+k).checked;
+    if(cfg.tools[k].kind==="gif") cfg.tools[k].max_seconds = Math.max(1, Math.min(60, parseInt(document.getElementById("max-"+k).value||"10",10)));
   });
   cfg.models.text = document.getElementById("model-text").value;
   cfg.models.speech = document.getElementById("model-speech").value;

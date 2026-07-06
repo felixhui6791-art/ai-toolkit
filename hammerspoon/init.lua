@@ -130,14 +130,16 @@ local doScreenshot
 ------------------------------------------------------------
 -- 长截图：复用截图程序的选区器(--selectonly) → 滚动连拍 → 拼接
 ------------------------------------------------------------
--- 自动滚动长截图（学市面上 Snagit/CleanShot 的做法：程序自己一步步滚，恒定重叠）
-local longHotkeys, longDir, longRegion, longCount, longStep, longMax, longDone, longScale, longExpected, longScrollTimer
+-- 自动滚动长截图：框选滚动区域后，分步滚动、稳定后抓拍、到底自动停。
+-- 这种节奏比“边滑边拍”更接近飞书/钉钉/CleanShot 的体验，也更不容易被惯性滚动和页面动画干扰。
+local longHotkeys, longDir, longRegion, longCount, longStep, longMax, longDone, longFinishing, longPaused, longScale, longExpected, longMenu, longStillCount
+local longTargetPx, longDeltaSum, longDeltaCount
 local function longFrame(i) return string.format("%s/frame_%03d.tiff", longDir, i) end
 
 local function longCapture(path, cb)
   hs.alert.closeAll()                           -- 截前清掉提示浮层
   hs.task.new("/usr/sbin/screencapture",
-    function() if cb then hs.timer.doAfter(0.05, cb) end end,
+    function() if cb then hs.timer.doAfter(0.02, cb) end end,
     { "-x", "-t", "tiff",
       string.format("-R%d,%d,%d,%d", longRegion.x, longRegion.y, longRegion.w, longRegion.h),
       "-o", path }):start()
@@ -145,6 +147,7 @@ end
 
 local function longCleanup()
   if longHotkeys then for _, hk in ipairs(longHotkeys) do hk:delete() end; longHotkeys = nil end
+  if longMenu then longMenu:delete(); longMenu = nil end
 end
 
 local function longStitch()
@@ -163,70 +166,242 @@ local function longStitch()
         -- 打开标注编辑器（可滚动 + 画框/箭头/打码/文字）；保存会覆盖这张图
         hs.task.new("/usr/bin/open", nil, { "-n", PROJ .. "/screenshot/AIShot.app", "--args", "--edit", out }):start()
         hs.alert.show("长截图完成 ✅ 已入收集架 + 复制 + 打开标注编辑器")
-      else hs.alert.show("拼接失败"); print("[长截图] " .. (se or "")) end
+      else hs.alert.show("拼接失败：请稍后重试，或缩小选区再截一次"); print("[长截图] " .. (se or "")) end
     end, { longDir, out, tostring(longExpected or 0) }):start()   -- 把期望滚动量传给拼接器
   end)
 end
 
--- 两图差异(变化像素千分比)：对桌宠/光标这种小面积动画不敏感
-local function longDiff(a, b)
-  local out = hs.execute(string.format("'%s/screenshot/imgdiff' '%s' '%s'", PROJ, a, b))
-  return tonumber(out and out:match("%d+")) or 1000
+-- 一次进程调用同时拿到「画面变化千分比」和「滚动位移」（比分开跑 imgdiff + --shift 少解码一遍图）。
+-- 预期值用「已实测的平均滚动量」：首帧没有先例就传 0(全范围搜索)，
+-- 不能传 longTargetPx——不同 App 对合成滚轮的响应倍率不同，猜错会把测量带偏。
+local function longProbe(a, b)
+  local exp = (longDeltaCount or 0) > 0 and (longExpected or 0) or 0
+  local out = hs.execute(string.format("'%s/screenshot/stitch' --probe '%s' '%s' %d", PROJ, a, b, exp))
+  local diff = tonumber(out and out:match("DIFF%s+(%d+)")) or 1000
+  local delta = tonumber(out and out:match("SHIFT%s+(%d+)")) or 0
+  return diff, delta
 end
 
--- 持续匀速滚动：每隔很短时间发一个小滚动，页面像录屏那样一直顺滑往下滑（不停顿）
-local function longStartScroll()
-  if longScrollTimer then longScrollTimer:stop() end
-  longScrollTimer = hs.timer.new(0.035, function()
-    if longDone then return end
-    hs.eventtap.scrollWheel({ 0, -longStep }, {}, "pixel")
-  end)
-  longScrollTimer:start()
-end
-local function longStopScroll()
-  if longScrollTimer then longScrollTimer:stop(); longScrollTimer = nil end
+local function longAppendDelta(delta)
+  local f = io.open(longDir .. "/deltas.txt", "a")
+  if f then f:write(tostring(math.floor(delta)) .. "\n"); f:close() end
+  longDeltaSum = (longDeltaSum or 0) + delta
+  longDeltaCount = (longDeltaCount or 0) + 1
+  longExpected = math.floor(longDeltaSum / math.max(1, longDeltaCount))
 end
 
--- 边滑边连续抓拍：抓一张 → 立刻抓下一张（不停顿）；跟上一帧几乎没变=到底，停
-local function longGrabLoop()
-  if longDone then return end
-  local nextp = longDir .. "/next.tiff"
-  longCapture(nextp, function()
+local function longSetStatus(text)
+  if longMenu then longMenu:setTitle(text) end
+end
+
+local function longStopAndStitch()
+  if longDone or longFinishing then return end
+  longFinishing = true
+  longSetStatus("📜 收尾")
+  local finalp = longDir .. "/final.tiff"
+  longCapture(finalp, function()
     if longDone then return end
     local last = longFrame(longCount)
-    if longDiff(nextp, last) < 8 or longCount >= longMax then   -- 跟上一帧几乎没变=到底
-      os.remove(nextp); longStopScroll(); longStitch()
-    else
+    local diff, delta = longProbe(last, finalp)
+    local frameHpx = math.max(1, math.floor(longRegion.h * (longScale or 2)))
+    local moveNeed = math.max(10, math.floor(delta * 1000 / frameHpx * 0.2))
+    if delta > 8 and diff >= moveNeed then
       longCount = longCount + 1
-      os.rename(nextp, longFrame(longCount))
-      hs.timer.doAfter(0.05, longGrabLoop)                      -- 抓下一张（滑动一直没停，只是抓拍间隔拉开点，减少帧数）
+      longAppendDelta(delta)
+      os.rename(finalp, longFrame(longCount))
+    else
+      os.remove(finalp)
     end
+    longSetStatus("📜 拼接中")
+    longStitch()
   end)
+end
+
+local longGrabLoop
+
+local function longTogglePause()
+  if longDone or longFinishing then return end
+  longPaused = not longPaused
+  if longPaused then
+    longSetStatus("📜 暂停")
+    hs.alert.show("已暂停：↑/↓ 微调位置，↩ 收尾，空格继续", 1.5)
+  else
+    longSetStatus(string.format("📜 %d", longCount + 1))
+    hs.alert.show("继续自动滚动", 0.8)
+    hs.timer.doAfter(0.08, longGrabLoop)
+  end
+end
+
+-- 分步自动滚动：滚一屏的一部分 → 等页面和惯性稳定 → 抓拍。
+-- 连续两次几乎没变化认为到底；用户也可以按 Return 提前完成。
+local function longScrollBurst()
+  for _ = 1, 2 do
+    hs.eventtap.scrollWheel({ 0, -longStep }, {}, "pixel")
+    hs.timer.usleep(18000)
+  end
+end
+
+longGrabLoop = function()
+  if longDone or longFinishing then return end
+  if longPaused then return end
+  local nextp = longDir .. "/next.tiff"
+  longScrollBurst()
+  longSetStatus(string.format("📜 %d", longCount + 2))
+  hs.timer.doAfter(0.30, function()
+    longCapture(nextp, function()
+      if longDone or longFinishing then return end
+      local last = longFrame(longCount)
+      -- 变化量闸门：位移估计在"页面没动+内容周期性重复(列表行/表格)"时会把光标闪烁、
+      -- 悬浮小动画误判成"又滚了一行"，把页底反复拼十几遍。所以先看画面实际变化了多少(千分比)：
+      -- 真滚动 delta 像素至少应改变约 delta/帧高 的像素，远低于此(取2成再兜底10‰)=其实没滚。
+      local diff, delta = longProbe(last, nextp)
+      local frameHpx = math.max(1, math.floor(longRegion.h * (longScale or 2)))
+      local moveNeed = math.max(10, math.floor(delta * 1000 / frameHpx * 0.2))
+      if delta < 8 or diff < moveNeed then
+        -- 几乎没动：可能到底/惯性未到，丢弃这帧再滚一次；连续两次没动=到底
+        longStillCount = longStillCount + 1
+        os.remove(nextp)
+        if longStillCount >= 2 or longCount >= longMax then
+          longStopAndStitch()
+        else
+          hs.timer.doAfter(0.03, longGrabLoop)
+        end
+      else
+        -- 只要动了就保留：小步=更多重叠=拼得更稳。
+        -- 千万不要"嫌步子小就丢帧重滚"——那会让相邻保留帧之间隔两次滚动，超出可拼接范围。
+        longStillCount = 0
+        longCount = longCount + 1
+        longAppendDelta(delta)
+        os.rename(nextp, longFrame(longCount))
+        if longCount >= longMax then
+          longStopAndStitch()
+        else
+          hs.timer.doAfter(0.03, longGrabLoop)
+        end
+      end
+    end)
+  end)
+end
+
+local function longManualNudge(dir)
+  if longDone or longFinishing then return end
+  hs.eventtap.scrollWheel({ 0, dir * longStep }, {}, "pixel")
+end
+
+local function longCancel()
+  if longDone then return end
+  longDone = true
+  longFinishing = false
+  longCleanup()
+  hs.alert.show("已取消长截图")
+end
+
+local function longValidRegion()
+  if not longRegion or longRegion.full then return false end
+  -- 高度下限 150pt：太矮的选区滚一步后剩余重叠不足，拼接器(要求≥200px重叠)无法可靠匹配
+  if longRegion.w < 80 or longRegion.h < 150 then return false end
+  return true
+end
+
+local function longPrimeTarget()
+  hs.mouse.absolutePosition({ x = longRegion.x + longRegion.w / 2,
+                              y = longRegion.y + longRegion.h / 2 })
+  hs.timer.usleep(90000)
+  -- 轻轻点一下，让滚动焦点落在所选区域所在的窗口/列表上。
+  hs.eventtap.leftClick(hs.mouse.absolutePosition())
+  hs.timer.usleep(120000)
+end
+
+local function longBuildHotkeys()
+  longHotkeys = {
+    hs.hotkey.bind({}, "return", longStopAndStitch),
+    hs.hotkey.bind({}, "escape", longCancel),
+    hs.hotkey.bind({}, "space", longTogglePause),
+    hs.hotkey.bind({}, "up", function() longManualNudge(1) end),
+    hs.hotkey.bind({}, "down", function() longManualNudge(-1) end),
+  }
+end
+
+local function longShowGuide()
+  hs.alert.show("📜 自动滚动截取中\n空格暂停 · ↑/↓ 微调 · 内容底部对齐后按 ↩ 收尾", 3.0)
+  longMenu = hs.menubar.new()
+  if longMenu then
+    longMenu:setTitle("📜 0")
+    longMenu:setTooltip("长截图进行中：点这里以当前内容位置收尾")
+    longMenu:setClickCallback(longStopAndStitch)
+  end
+end
+
+local function longChooseStep()
+  local scale = longScale or 2
+  local frameHpx = math.floor(longRegion.h * scale)
+  -- 每步滚约 28% 帧高(≈72% 重叠，实测滚动量引导下精度足够)，且保证重叠 ≥280px 给拼接器留匹配空间。
+  longTargetPx = math.floor(math.max(90, math.min(frameHpx * 0.28, 400)))
+  longTargetPx = math.min(longTargetPx, math.max(48, frameHpx - 280))
+  longExpected = 0                    -- 每步实际滚多少以 --shift 实测为准(首帧全范围测)
+  -- 关键对齐：longScrollBurst 发 2 个滚动事件、每个 longStep 点 → 实际滚动 ≈ 2*longStep*scale 像素。
+  -- 步长必须从 longTargetPx 反推；之前两者脱节(实际滚 428px 却按 183px 找匹配)导致长图折叠丢内容。
+  longStep = math.max(15, math.floor(longTargetPx / (2 * scale)))
+  longMax = math.max(24, math.min(320, math.ceil(90000 / math.max(longTargetPx, 120))))
+end
+
+local function longCaptureFirst()
+  longCapture(longFrame(0), function()
+    if longDone then return end
+    longSetStatus("📜 1")
+    hs.timer.doAfter(0.05, longGrabLoop)
+  end)
+end
+
+local function longPrepareDir()
+  longDir = "/tmp/aishot_longframes"
+  hs.execute("rm -rf '" .. longDir .. "'; mkdir -p '" .. longDir .. "'")
+end
+
+local function longStartOrExplain()
+  if not longValidRegion() then
+    hs.alert.show("选区太小啦：请框选正文/聊天列表这类可滚动区域")
+    return
+  end
+  longPrepareDir()
+  longCount = 0
+  longStillCount = 0
+  longDeltaSum = 0
+  longDeltaCount = 0
+  longDone = false
+  longFinishing = false
+  longPaused = false
+  longChooseStep()
+  longPrimeTarget()
+  longBuildHotkeys()
+  longShowGuide()
+  longCaptureFirst()
 end
 
 local function startLongCapture()
-  longDir = "/tmp/aishot_longframes"
-  hs.execute("rm -rf '" .. longDir .. "'; mkdir -p '" .. longDir .. "'")
-  longCount = 0
-  longDone = false
-  longStep = 22                                              -- 每次小滚动的量（持续高频发）→ 连续顺滑下滑
-  longMax = 240                                              -- 连续抓拍帧数多，上限放大（到底会自动停）
-  hs.mouse.absolutePosition({ x = longRegion.x + longRegion.w / 2,
-                              y = longRegion.y + longRegion.h / 2 })  -- 鼠标移到区域中心，滚动才作用在目标窗口
-  longHotkeys = {
-    hs.hotkey.bind({}, "return", function() longStopScroll(); longStitch() end),     -- 提前完成
-    hs.hotkey.bind({}, "escape", function() longDone = true; longStopScroll(); longCleanup(); hs.alert.show("已取消长截图") end),
-  }
-  longCapture(longFrame(0), function()                       -- 首帧
-    longStartScroll()                                        -- 开始持续滚动
-    longGrabLoop()                                           -- 同时开始连续抓拍
-  end)
+  longStartOrExplain()
 end
 
 -- 框选 / 智能检测一个区域。cb(region) 或 cb(nil) 取消。
 -- 交互：鼠标移到窗口/界面元素上自动高亮 → 单击截取那一块；按住拖拽 = 自由框选；
 --        空格 = 在「元素级 / 窗口级」之间切换；Esc 取消；allowFull 时回车 ↩ = 整屏（cb 收到 {full=true}）。
-local selTap, selEsc, selCanvas, selFull, selSpace
+local selTap, selEsc, selCanvas, selFull, selSpace, selRect, selWatch, selCb
+-- 面包屑日志：每次截图类快捷键的关键步骤都追记一行，"偶尔没反应"时看 /tmp/aishot_hotkey.log 便知卡在哪一步
+local function shotLog(msg)
+  local f = io.open("/tmp/aishot_hotkey.log", "a")
+  if f then f:write(os.date("%m-%d %H:%M:%S ") .. msg .. "\n"); f:close() end
+end
+-- 清掉(可能残留的)选区器对象。选区器的事件监听可能被系统在休眠/超时后停用，
+-- 留下一层几乎看不见的覆盖层——旧代码此时会静默忽略后续快捷键，表现就是"截图没反应"。
+local function selTeardown()
+  if selTap then selTap:stop(); selTap = nil end
+  if selEsc then selEsc:delete(); selEsc = nil end
+  if selFull then selFull:delete(); selFull = nil end
+  if selSpace then selSpace:delete(); selSpace = nil end
+  if selCanvas then selCanvas:delete(); selCanvas = nil end
+  if selRect then selRect:delete(); selRect = nil end
+  if selWatch then selWatch:stop(); selWatch = nil end
+end
 -- 命中检测：返回光标下窗口/元素的全局矩形（winMode=按窗口；否则按界面元素）
 local function detectUnder(x, y, winMode, clampFrame)
   local function clamp(r)
@@ -261,22 +436,49 @@ local function detectUnder(x, y, winMode, clampFrame)
 end
 
 local function selectRegion(cb, allowFull, startWin)
-  if selTap or selCanvas then return end                            -- 已有选区器在进行，忽略，杜绝叠加两层覆盖层/泄漏
+  if selTap or selCanvas then                                       -- 有残留/进行中的选区器：重置后照常打开新的
+    shotLog("selectRegion: 发现残留选区器，自动重置")                -- (旧代码在这里静默 return，是"没反应"的主因之一)
+    local oldCb = selCb
+    selTeardown(); selCb = nil
+    hs.alert.show("已重置上一次未完成的选区", 0.7)
+    -- 替被重置的会话补发"取消"：让它的主人(录屏/GIF/长截图)跑自己的取消清理，
+    -- 不然对方的"正在框选"旗标永远立着，之后再按它的快捷键就静默没反应
+    if oldCb then pcall(oldCb, nil) end
+  end
+  selCb = cb
   local scr = hs.mouse.getCurrentScreen() or hs.screen.mainScreen()
   local sf = scr:fullFrame()
   selCanvas = hs.canvas.new(sf)
   selCanvas:level(hs.canvas.windowLevels.overlay)
   selCanvas:appendElements(
     { type = "rectangle", action = "fill", fillColor = { alpha = 0.18, white = 0 } },             -- [1] 压暗
-    { type = "rectangle", action = "stroke", strokeColor = { alpha = 0 }, strokeWidth = 2 },       -- [2] 高亮/选框(初始透明)
+    { type = "rectangle", action = "stroke", strokeColor = { alpha = 0 }, strokeWidth = 2 },       -- [2] (弃用占位，保持编号)
     { type = "rectangle", action = "fill", fillColor = { alpha = 0, white = 0.07 } },              -- [3] 提示胶囊底(由 drawHint 设置)
     { type = "text", text = "", textColor = { alpha = 0 } },                                       -- [4] 提示文字(由 drawHint 设置)
     { type = "text", text = "", textColor = { alpha = 0 } })                                       -- [5] 高亮角标(窗口/元素)
   selCanvas:show()
+  -- 选框画在独立小画布上：拖拽时只移动这个小窗口(合成器代劳，接近零成本)，
+  -- 不然每个拖拽事件都会触发整张视网膜全屏画布重画，选框会拖不上手。
+  local RB = 3                                                       -- 描边留边，免得 2.5px 描边被画布边缘裁半
+  selRect = hs.canvas.new({ x = 0, y = 0, w = 8, h = 8 })
+  selRect:level(hs.canvas.windowLevels.overlay + 1)
+  selRect:appendElements({ type = "rectangle", action = "strokeAndFill", strokeWidth = 2.5,
+    strokeColor = { red = 0.04, green = 0.52, blue = 1, alpha = 1 },
+    fillColor = { red = 0.04, green = 0.52, blue = 1, alpha = 0.10 },
+    frame = { x = RB, y = RB, w = 2, h = 2 } })
+  local function moveRect(r)                                         -- r=全局矩形；nil=隐藏
+    if r then
+      selRect[1].frame = { x = RB, y = RB, w = r.w, h = r.h }
+      selRect:frame({ x = r.x - RB, y = r.y - RB, w = r.w + RB * 2, h = r.h + RB * 2 })
+      selRect:show()
+    else
+      selRect:hide()
+    end
+  end
 
   local p0, dragging, winMode, detected = nil, false, startWin or false, nil
   local lastT = 0
-  local pillW, pillH = 640, 40
+  local pillW, pillH = 300, allowFull and 122 or 102
   local pillX, pillY = 24, sf.h - pillH - 24                         -- 提示胶囊：左下角(画布坐标，顶左原点)
   local pillShown = true
   local function drawHint()                                          -- 左下角提示胶囊，按 pillShown 显隐
@@ -286,34 +488,28 @@ local function selectRegion(cb, allowFull, startWin)
     local other = winMode and "元素" or "窗口"
     selCanvas[3] = { type = "rectangle", action = "fill", fillColor = { alpha = a, white = 0.07 },
       roundedRectRadii = { xRadius = 10, yRadius = 10 }, frame = { x = pillX, y = pillY, w = pillW, h = pillH } }
+    local fullLine = allowFull and "↩ 回车：整屏" or nil
+    local hint = string.format("检测：%s\n空格：切换为%s\n单击：截取当前高亮\n拖拽：自由框选%s\nEsc：取消",
+      cur, other, fullLine and "\n" .. fullLine or "")
     selCanvas[4] = { type = "text",
-      text = string.format("检测【%s】  按 空格 切换为【%s】   ·   单击=截取 · 拖拽=框选%s · Esc 取消",
-        cur, other, allowFull and " · 回车=整屏" or ""),
-      frame = { x = pillX, y = pillY + 9, w = pillW, h = 24 },
-      textColor = { white = 1, alpha = ta }, textSize = 15, textAlignment = "center" }
+      text = hint,
+      frame = { x = pillX + 16, y = pillY + 12, w = pillW - 32, h = pillH - 20 },
+      textColor = { white = 1, alpha = ta }, textSize = 15, textAlignment = "left" }
   end
   local function showRect(r)                                         -- r=全局矩形，nil=清除
+    moveRect(r)
     if r then
-      selCanvas[2] = { type = "rectangle", action = "strokeAndFill", strokeWidth = 2.5,
-        strokeColor = { red = 0.04, green = 0.52, blue = 1, alpha = 1 },
-        fillColor = { red = 0.04, green = 0.52, blue = 1, alpha = 0.12 },
-        frame = { x = r.x - sf.x, y = r.y - sf.y, w = r.w, h = r.h } }
       local ly = math.max(0, r.y - sf.y - 20)                        -- 角标贴在框左上(超出屏顶则改到框内)
       selCanvas[5] = { type = "text", text = winMode and " 窗口 " or " 元素 ", textSize = 13,
         textColor = { white = 1, alpha = 1 }, frame = { x = r.x - sf.x, y = ly, w = 60, h = 18 } }
     else
-      selCanvas[2] = { type = "rectangle", action = "stroke", strokeColor = { alpha = 0 }, strokeWidth = 2 }
       selCanvas[5] = { type = "text", text = "", textColor = { alpha = 0 } }
     end
   end
   drawHint()
 
   local function finish(region)
-    if selTap then selTap:stop(); selTap = nil end
-    if selEsc then selEsc:delete(); selEsc = nil end
-    if selFull then selFull:delete(); selFull = nil end
-    if selSpace then selSpace:delete(); selSpace = nil end
-    if selCanvas then selCanvas:delete(); selCanvas = nil end
+    selTeardown(); selCb = nil
     cb(region)
   end
   if allowFull then selFull = hs.hotkey.bind({}, "return", function() finish({ full = true }) end) end
@@ -339,24 +535,22 @@ local function selectRegion(cb, allowFull, startWin)
       end
     elseif t == T.leftMouseDown then
       p0 = m; dragging = false
-      detected = detectUnder(m.x, m.y, winMode, sf); showRect(detected)  -- 按下即检测：单击兜底，不只靠悬停
+      -- 按下时不做同步 AX 检测(浏览器里一次要几毫秒，正是拖拽起步发涩的来源之一)；
+      -- 单击截取在松手时有兜底检测，悬停高亮平时也一直在跑，不缺这一次。
     elseif t == T.leftMouseDragged and p0 then
       if math.abs(m.x - p0.x) > 6 or math.abs(m.y - p0.y) > 6 then dragging = true end
       if dragging then
-        selCanvas[2] = { type = "rectangle", action = "strokeAndFill", strokeWidth = 2,
-          strokeColor = { red = 0.04, green = 0.52, blue = 1, alpha = 1 },
-          fillColor = { red = 0.04, green = 0.52, blue = 1, alpha = 0.10 },
-          frame = { x = math.min(p0.x, m.x) - sf.x, y = math.min(p0.y, m.y) - sf.y,
-                    w = math.abs(m.x - p0.x), h = math.abs(m.y - p0.y) } }
+        moveRect({ x = math.min(p0.x, m.x), y = math.min(p0.y, m.y),
+                   w = math.abs(m.x - p0.x), h = math.abs(m.y - p0.y) })
       end
     elseif t == T.leftMouseUp and p0 then
       local a = p0; p0 = nil
-      if dragging then                                              -- 自由框选：太小当取消
-        local x, y = math.min(a.x, m.x), math.min(a.y, m.y)
-        local w, h = math.abs(m.x - a.x), math.abs(m.y - a.y)
-        if w < 50 or h < 50 then finish(nil)
-        else finish({ x = math.floor(x), y = math.floor(y), w = math.floor(w), h = math.floor(h) }) end
-      else                                                          -- 单击：截取当前高亮块
+      local w, h = math.abs(m.x - a.x), math.abs(m.y - a.y)
+      if dragging and w >= 8 and h >= 8 then                        -- 自由框选：≥8×8 就有效
+        -- (旧代码 <50×50 静默取消 = 用户说的"框小了就失效"；单击检测小元素本来就允许到 8，两边对齐)
+        finish({ x = math.floor(math.min(a.x, m.x)), y = math.floor(math.min(a.y, m.y)),
+                 w = math.floor(w), h = math.floor(h) })
+      else                                                          -- 单击/手抖极小拖拽：截取当前高亮块
         local r = detected or detectUnder(m.x, m.y, winMode, sf)     -- 再兜底检测一次
         if r then finish({ x = math.floor(r.x), y = math.floor(r.y), w = math.floor(r.w), h = math.floor(r.h) })
         else hs.alert.show("这里没检测到内容，请拖拽框选 或按 Esc 取消", 1.2) end
@@ -366,6 +560,14 @@ local function selectRegion(cb, allowFull, startWin)
   end)
   selTap:start()
   selEsc = hs.hotkey.bind({}, "escape", function() finish(nil) end)
+  -- 看门狗：macOS 会在休眠/超时后停用事件监听(和听写键遇到过的是同一个问题)，
+  -- 停用后选区器点不动也关不掉，还会挡住下一次截图。每 2 秒检查，被停用就自动重启。
+  selWatch = hs.timer.new(2, function()
+    if selTap and not selTap:isEnabled() then
+      shotLog("selectRegion: 事件监听被系统停用，已自动重启")
+      selTap:start()
+    end
+  end):start()
 end
 
 local function doLongShot()
@@ -376,8 +578,8 @@ local function doLongShot()
     local mode = scr:currentMode()
     longScale = (mode and mode.scale) or 2                    -- Retina 缩放(通常2)
     longRegion = region                                       -- 用户框选的区域(全局点坐标，screencapture -R 直接用)
-    hs.alert.show("📜 1.5 秒后自动向下滚动截取所选区域\n到底自动停 · Esc 取消 · ↩ 提前完成", 1.5)
-    hs.timer.doAfter(1.7, startLongCapture)
+    hs.alert.show("📜 即将自动向下滚动截取所选区域\n到底自动停 · Esc 取消 · ↩ 提前完成", 1.0)
+    hs.timer.doAfter(1.1, startLongCapture)
   end)
 end
 
@@ -446,19 +648,137 @@ local function doRecord()
   end, true)                                                         -- allowFull：回车=整屏
 end
 
+-- GIF 录制状态：提前声明，供录屏 / GIF 两处互斥判断共用（Lua 里 local 函数只对其后代码可见，所以必须放在 toggleRecord 之前）
+local gifTask, gifPid, gifMovTmp, gifOut, gifMenu, gifTimer, gifAutoTimer, gifStart, gifHotkeys, gifStopping, gifSelecting, gifConverting
+local function gifBusy()
+  return gifTask or gifStopping or gifSelecting or gifConverting
+end
+
 -- 同一个快捷键：没在录就开始（先框选），正在录就停止
 local function toggleRecord()
+  if gifBusy() then hs.alert.show("正在录制/生成 GIF，请稍后再录屏"); return end
   if recVidStopping then hs.alert.show("正在保存上一段录屏，请稍候…"); return end  -- 收尾窗口期，忽略
   if recVidTask then recVidFinish()
   elseif recVidSelecting then return                                 -- 正在框选，别叠第二个选区器（取消用 Esc）
   else doRecord() end
 end
 
+
+------------------------------------------------------------
+-- 工具：GIF录制（先录临时 mov，再用 ffmpeg 转成 GIF）
+-- 注：gifTask 等状态变量与 gifBusy() 已在上方（录屏之前）声明，供互斥判断共用
+------------------------------------------------------------
+local function gifMaxSeconds()
+  local n = tonumber((((cfg.tools or {}).gif or {}).max_seconds) or 10) or 10
+  if n < 1 then n = 1 end
+  if n > 60 then n = 60 end
+  return n
+end
+
+local function convertGif(mov, out)
+  gifConverting = true
+  hs.alert.show("⏳ 正在生成 GIF…", 999)
+  local tmp = out .. ".tmp.gif"
+  os.remove(tmp)
+  -- 表情包/微信内联动图友好参数：宽最多 480、10fps、128 色 + bayer 抖动。
+  -- 目的是把 GIF 压到 ~1MB 级别，微信才会当"会动的表情"内联显示，而不是当大文件发。
+  -- 宽度用 force_original_aspect_ratio=decrease：大画面缩到 480 内，小画面保持原样不放大。
+  local W = tonumber((((cfg.tools or {}).gif or {}).max_width)) or 480   -- 想更清晰可在 config.json 的 gif.max_width 调大
+  local FPS = tonumber((((cfg.tools or {}).gif or {}).fps)) or 10
+  local filter = string.format(
+    "fps=%d,scale=w=%d:h=%d:force_original_aspect_ratio=decrease:flags=lanczos,split[s0][s1];[s0]palettegen=max_colors=128[p];[s1][p]paletteuse=dither=bayer:bayer_scale=5",
+    FPS, W, W)
+  local t = hs.task.new(FFMPEG, function(code, _, err)
+    gifConverting = false
+    hs.alert.closeAll()
+    if code == 0 and hs.fs.attributes(tmp) then
+      os.rename(tmp, out)
+      os.remove(mov)
+      hs.execute(string.format("open -R '%s'", out))
+      hs.alert.show("GIF 完成 ✅ 已存到「影片/录屏收集」")
+    else
+      hs.alert.show("GIF 生成失败 😕（请检查 ffmpeg）", 4)
+      if err and err ~= "" then print("[GIF] " .. err) end
+    end
+  end, { "-y", "-i", mov, "-filter_complex", filter, "-loop", "0", tmp })
+  t:start()
+end
+
+local function gifRecFinish()
+  if (not gifTask) or gifStopping then return end
+  gifStopping = true
+  if gifHotkeys then for _, hk in ipairs(gifHotkeys) do hk:delete() end; gifHotkeys = nil end
+  if gifTimer then gifTimer:stop(); gifTimer = nil end
+  if gifAutoTimer then gifAutoTimer:stop(); gifAutoTimer = nil end
+  if gifMenu then gifMenu:delete(); gifMenu = nil end
+  hs.alert.closeAll()
+  local pid, mov, out = gifPid, gifMovTmp, gifOut
+  gifTask = nil; gifPid = nil
+  if pid then hs.execute("kill -INT " .. pid) end
+  hs.alert.show("⏳ 正在保存并转换 GIF…", 999)
+  hs.timer.doAfter(1.8, function()
+    gifStopping = false
+    if mov and hs.fs.attributes(mov) then convertGif(mov, out)
+    else hs.alert.show("GIF 录制好像没保存成功 😕（看看是否给了屏幕录制权限）", 4) end
+  end)
+end
+
+local function startGifRecord(region)
+  if recVidTask or recVidStopping or recVidSelecting then hs.alert.show("正在录屏/保存中，请稍后再录 GIF"); return end
+  local libdir = os.getenv("HOME") .. "/Movies/录屏收集"
+  hs.execute("mkdir -p '" .. libdir .. "'")
+  hs.execute("mkdir -p '" .. PROJ .. "/recordings'")
+  local stamp = os.date("%Y%m%d_%H%M%S")
+  gifMovTmp = PROJ .. "/recordings/gif_" .. stamp .. ".mov"
+  gifOut = libdir .. "/GIF_" .. stamp .. ".gif"
+  local args = { "-v", "-x", "-k" }
+  if region and not region.full then
+    table.insert(args, string.format("-R%d,%d,%d,%d", region.x, region.y, region.w, region.h))
+  end
+  table.insert(args, gifMovTmp)
+  gifTask = hs.task.new("/usr/sbin/screencapture", function() end, args)
+  gifTask:start(); gifPid = gifTask:pid(); gifStart = os.time()
+  local maxS = gifMaxSeconds()
+  gifMenu = hs.menubar.new()
+  local function tick()
+    if not gifMenu then return end
+    local s = os.time() - (gifStart or os.time())
+    gifMenu:setTitle(string.format("🟣GIF %d:%02d/%ds", math.floor(s / 60), s % 60, maxS))
+  end
+  tick(); if gifMenu then gifMenu:setClickCallback(gifRecFinish) end
+  gifTimer = hs.timer.new(1, tick):start()
+  gifAutoTimer = hs.timer.doAfter(maxS, gifRecFinish)
+  gifHotkeys = { hs.hotkey.bind({}, "escape", gifRecFinish) }
+  hs.alert.show(string.format("🟣 GIF录制中（最长%d秒）… 再按快捷键 / 点菜单栏 / Esc 停止", maxS), 2.5)
+end
+
+local function doGifRecord()
+  if recVidTask or recVidStopping or recVidSelecting then hs.alert.show("正在录屏/保存中，请稍后再录 GIF"); return end
+  if gifConverting then hs.alert.show("正在生成 GIF，请稍候…"); return end
+  gifSelecting = true
+  hs.alert.show("🎞 GIF录制：移到窗口上单击直接选中，或拖拽框选；整屏按回车 ↩；Esc 取消", 3.5)
+  selectRegion(function(region)
+    gifSelecting = false
+    if not region then hs.alert.show("已取消 GIF录制"); return end
+    startGifRecord(region)
+  end, true)
+end
+
+local function toggleGifRecord()
+  if gifStopping then hs.alert.show("正在保存上一段 GIF，请稍候…"); return end
+  if gifConverting then hs.alert.show("正在生成 GIF，请稍候…"); return end
+  if gifTask then gifRecFinish()
+  elseif gifSelecting then return
+  else doGifRecord() end
+end
+
 -- ⌥A 截图实体：精准检测取景(selectRegion，网页内也准) → 截全屏 → ShotWindow 预选中那块 → 直达标注/提字/翻译/钉图
 function doScreenshot()
-  hs.alert.show("📸 截图：移到窗口/元素上单击选中，或拖拽框选；整屏按回车 ↩；空格切窗口/元素；Esc 取消", 2.5)
+  -- 不再弹中间 hs.alert 提示；选区器左下角已有操作说明，避免提示遮挡截图目标。
+  shotLog("⌥A: 打开选区器")
   selectRegion(function(region)
-    if not region then return end
+    if not region then shotLog("⌥A: 已取消"); return end
+    hs.alert.closeAll(0)                                             -- 截前立即清掉提示浮层，避免把“截图提示”截进画面
     local APP = PROJ .. "/screenshot/AIShot.app"
     local full = "/tmp/aifull.tiff"; os.remove(full)
     local scr = hs.mouse.getCurrentScreen() or hs.screen.mainScreen()
@@ -466,11 +786,16 @@ function doScreenshot()
     local rx, ry, rw, rh
     if region.full then rx, ry, rw, rh = 0, 0, math.floor(f.w), math.floor(f.h)
     else rx, ry, rw, rh = math.floor(region.x - f.x), math.floor(region.y - f.y), region.w, region.h end
-    hs.task.new("/usr/sbin/screencapture", function()
+    hs.task.new("/usr/sbin/screencapture", function(code)
       local file = io.open(full, "r")
       if file then file:close()
+        shotLog("⌥A: 截屏成功 → 打开标注")
         hs.task.new("/usr/bin/open", nil, { "-n", APP, "--args", "--shot", full,
           "--presel", string.format("%d,%d,%d,%d", rx, ry, rw, rh) }):start()
+      else
+        -- 旧代码走到这里什么都不做——屏幕录制权限被系统收回时，表现就是"框选完没反应"
+        shotLog("⌥A: 截屏失败 code=" .. tostring(code))
+        hs.alert.show("截屏失败 ⚠️\n请到 系统设置→隐私与安全性→屏幕录制 确认已允许 Hammerspoon，然后重试", 3.5)
       end
     end, { "-x", "-t", "tiff", string.format("-R%d,%d,%d,%d", f.x, f.y, f.w, f.h), "-o", full }):start()
   end, true)
@@ -505,6 +830,8 @@ local function bindAll()
             table.insert(bound, hs.hotkey.bind(mods, k, doLongShot))
           elseif tool.kind == "record" then
             table.insert(bound, hs.hotkey.bind(mods, k, toggleRecord))
+          elseif tool.kind == "gif" then
+            table.insert(bound, hs.hotkey.bind(mods, k, toggleGifRecord))
           else
             local preset, label = tool.preset, tool.name
             table.insert(bound, hs.hotkey.bind(mods, k, function() textTool(preset, label) end))
@@ -602,7 +929,7 @@ function refreshMenu()                                              -- 复用上
   if not menu then return end
   menu:setTitle(updateAvail and "🤖🔴" or "🤖")
   local items = { { title = "本地 AI 工具集", disabled = true }, { title = "-" } }
-  for _, key in ipairs({ "dictation", "translate", "polish", "summarize", "screenshot", "longshot", "record" }) do
+  for _, key in ipairs({ "dictation", "translate", "polish", "summarize", "screenshot", "longshot", "record", "gif" }) do
     local t = (cfg.tools or {})[key]
     if t then
       table.insert(items, {
@@ -672,9 +999,16 @@ hs.hotkey.bind({ "alt" }, "g", toggleTray)   -- ⌥G 开关截图收集架
 hs.timer.doAfter(12, function() checkUpdate(false) end)
 updateTimer = hs.timer.new(6 * 3600, function() checkUpdate(false) end):start()  -- 全局持有防GC
 
--- 自动化验证用：URL 触发器，脚本执行 open "hammerspoon://longshot" 即可精确触发长截图
+local function devUrlTriggersEnabled()
+  local dev = cfg.developer or {}
+  return dev.url_triggers == true or os.getenv("AI_TOOLKIT_DEV_URLS") == "1"
+end
+
+if devUrlTriggersEnabled() then
+-- 自动化验证用：URL 触发器。正式版默认关闭；开发时可在 config.json 打开 developer.url_triggers。
 hs.urlevent.bind("longshot", function() doLongShot() end)
 hs.urlevent.bind("record", function() toggleRecord() end)            -- 录屏开始/停止切换
+hs.urlevent.bind("gifrecord", function() toggleGifRecord() end)      -- GIF录制开始/停止切换
 hs.urlevent.bind("detectprobe", function()                           -- 可行性探针：命中测试能否拿到元素边框
   local f = io.open("/tmp/detect_probe.txt", "w")
   -- 聚焦 Chrome，鼠标移到其窗口内一个位置，做命中测试
@@ -745,6 +1079,9 @@ hs.urlevent.bind("detectprobe", function()                           -- 可行�
 end)
 hs.urlevent.bind("recordfull", function()                            -- 自动化：直接整屏录制(跳过框选)
   if recVidTask then recVidFinish() else startScreenRecord(nil) end
+end)
+hs.urlevent.bind("gifrecordfull", function()                         -- 自动化：直接整屏录 GIF(跳过框选)
+  if gifTask then gifRecFinish() else startGifRecord(nil) end
 end)
 hs.urlevent.bind("longtest", function()   -- 自动化：先把 Chrome 窗口聚焦并最大化，再长截图
   local app = hs.application.find("Google Chrome")
@@ -922,5 +1259,6 @@ hs.urlevent.bind("captest", function()
     local g = io.open("/tmp/hs_diag.txt", "a"); g:write("REGIONcap exit=" .. tostring(c) .. " err=" .. tostring(e) .. "\n"); g:close()
   end, { "-x", "-t", "tiff", "-R100,100,500,400", "/tmp/hs_captest_r.tiff" }):start()
 end)
+end
 
 hs.alert.show("本地 AI 工具集 已加载 ✅")

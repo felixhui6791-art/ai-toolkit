@@ -10,19 +10,11 @@ var gExpectedScroll = 0    // 命令滚动量(像素)；把匹配范围限制在
 
 struct Frame { let cg: CGImage; let sig: [[Double]]; let w: Int; let h: Int }
 
-// 读图：得到 CGImage + 每行 N 个采样点的【亮度+梯度】混合指纹
+// 把 RGBA 像素缓冲压成每行 N 个采样点的【亮度+梯度】混合指纹
 // 亮度：抓行的明暗(随机纹理类有效)；梯度：抓字的边缘形状(文字行更易区分)
 // 两者拼起来作为 2*N_COLS 长的向量，文字和图都能稳定匹配
-func loadFrame(_ path: String) -> Frame? {
-    guard let img = NSImage(contentsOfFile: path),
-          let cg = img.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
-    let w = cg.width, h = cg.height, bpr = w * 4
-    var buf = [UInt8](repeating: 0, count: bpr * h)
-    let cs = CGColorSpaceCreateDeviceRGB()
-    guard let ctx = CGContext(data: &buf, width: w, height: h, bitsPerComponent: 8, bytesPerRow: bpr,
-            space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
-    ctx.translateBy(x: 0, y: CGFloat(h)); ctx.scaleBy(x: 1, y: -1)   // 顶部为原点
-    ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+func buildSig(_ buf: [UInt8], _ w: Int, _ h: Int) -> [[Double]] {
+    let bpr = w * 4
     // 先把整张图按"亮度灰度"压成单通道(用临时数组)
     var L = [Double](repeating: 0, count: w * h)
     for y in 0..<h {
@@ -46,11 +38,43 @@ func loadFrame(_ path: String) -> Frame? {
             }
         }
     }
-    return Frame(cg: cg, sig: sig, w: w, h: h)
+    return sig
+}
+
+// 解码成 RGBA 像素缓冲(探针用，不需要保留 CGImage)
+func decodeRGBA(_ path: String) -> (px: [UInt8], w: Int, h: Int)? {
+    guard let img = NSImage(contentsOfFile: path),
+          let cg = img.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
+    let w = cg.width, h = cg.height, bpr = w * 4
+    var buf = [UInt8](repeating: 0, count: bpr * h)
+    let cs = CGColorSpaceCreateDeviceRGB()
+    guard let ctx = CGContext(data: &buf, width: w, height: h, bitsPerComponent: 8, bytesPerRow: bpr,
+            space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+    ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+    return (buf, w, h)
+}
+
+func loadFrame(_ path: String) -> Frame? {
+    guard let img = NSImage(contentsOfFile: path),
+          let cg = img.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
+    let w = cg.width, h = cg.height, bpr = w * 4
+    var buf = [UInt8](repeating: 0, count: bpr * h)
+    let cs = CGColorSpaceCreateDeviceRGB()
+    guard let ctx = CGContext(data: &buf, width: w, height: h, bitsPerComponent: 8, bytesPerRow: bpr,
+            space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+    ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+    return Frame(cg: cg, sig: buildSig(buf, w, h), w: w, h: h)
 }
 
 func rowDist(_ a: [Double], _ b: [Double]) -> Double {
     var d = 0.0; let n = a.count; for k in 0..<n { d += abs(a[k] - b[k]) }; return d
+}
+
+func rowDistLuma(_ a: [Double], _ b: [Double]) -> Double {
+    let n = min(N_COLS, min(a.count, b.count))
+    var d = 0.0
+    for k in 0..<n { d += abs(a[k] - b[k]) }
+    return d / Double(max(1, n))
 }
 
 // 固定不动的行(头/尾/侧栏)标记，不参与匹配
@@ -74,6 +98,36 @@ func scrollCost(_ prev: [[Double]], _ cur: [[Double]], _ stat: [Bool], _ h: Int,
     return cnt > max(20, K / 15) ? cost / Double(cnt) : Double.greatestFiniteMagnitude
 }
 
+func fullScrollCost(_ prev: [[Double]], _ cur: [[Double]], _ stat: [Bool], _ h: Int, _ s: Int) -> Double {
+    if s < 1 || s >= h - 8 { return Double.greatestFiniteMagnitude }
+    let K = h - s
+    var cost = 0.0, weightSum = 0.0, cnt = 0
+    var r = 8
+    while r < K - 8 {
+        let energy = (gradientEnergy(cur[r]) + gradientEnergy(prev[r + s])) * 0.5
+        if energy > 0.8 {
+            let weight = min(8.0, 1.0 + energy / 10.0)
+            cost += rowDistLuma(cur[r], prev[r + s]) * weight
+            weightSum += weight
+            cnt += 1
+        }
+        r += 4
+    }
+    return cnt > max(18, K / 28) && weightSum > 0 ? cost / weightSum : Double.greatestFiniteMagnitude
+}
+
+func findScrollFull(_ prev: [[Double]], _ cur: [[Double]], _ stat: [Bool], _ h: Int, _ minS: Int, _ maxS: Int) -> (Int, Double) {
+    let lim = min(maxS, h - MIN_OVERLAP)
+    var bestS = -1, bestCost = Double.greatestFiniteMagnitude
+    var s = max(4, minS)
+    while s <= lim {
+        let c = fullScrollCost(prev, cur, stat, h, s)
+        if c < bestCost { bestCost = c; bestS = s }
+        s += 1
+    }
+    return (bestS > 0 ? bestS : 0, bestCost)
+}
+
 // 在 [minS,maxS] 内找最吻合的滚动量，返回(滚动量, 代价)。K=最大偏移处的重叠行数(全程统一)
 func findScroll(_ prev: [[Double]], _ cur: [[Double]], _ stat: [Bool], _ h: Int, _ minS: Int, _ maxS: Int) -> (Int, Double) {
     let lim = min(maxS, h - MIN_OVERLAP)
@@ -86,6 +140,109 @@ func findScroll(_ prev: [[Double]], _ cur: [[Double]], _ stat: [Bool], _ h: Int,
         s += 1
     }
     return (bestS > 0 ? bestS : 0, bestCost)
+}
+
+func gradientEnergy(_ row: [Double]) -> Double {
+    if row.count >= N_COLS * 2 {
+        var s = 0.0
+        for v in row[N_COLS..<row.count] { s += v }
+        return s / Double(row.count - N_COLS)
+    }
+    var s = 0.0
+    for i in 1..<row.count { s += abs(row[i] - row[i - 1]) }
+    return s / Double(max(1, row.count - 1))
+}
+
+func chooseSeam(prev: Frame, cur: Frame, delta: Int, previousSeam: Int?) -> Int {
+    let h = prev.h
+    let overlap = h - delta
+    if delta <= 0 || overlap <= 12 { return 0 }
+    let guardRows = min(48, max(12, overlap / 12))
+    var lo = guardRows
+    let hi = max(lo, overlap - guardRows - 1)
+    let minSegment = max(12, min(90, delta / 2))
+    if let p = previousSeam { lo = max(lo, p - delta + minSegment) }
+    if lo > hi { return max(0, min(overlap - 1, previousSeam ?? overlap / 2)) }
+
+    let preferred = max(lo, min(hi, previousSeam ?? Int(Double(overlap) * 0.78)))
+    var best = preferred
+    var bestScore = Double.greatestFiniteMagnitude
+    for c in lo...hi {
+        var direct = 0.0, quiet = 0.0
+        var cnt = 0
+        for r in -4...4 {
+            let pr = delta + c + r
+            let cr = c + r
+            if pr >= 0 && pr < h && cr >= 0 && cr < h {
+                direct += rowDist(prev.sig[pr], cur.sig[cr])
+                quiet += gradientEnergy(prev.sig[pr]) + gradientEnergy(cur.sig[cr])
+                cnt += 1
+            }
+        }
+        if cnt == 0 { continue }
+        direct /= Double(cnt)
+        quiet /= Double(cnt * 2)
+        let movePenalty = Double(abs(c - preferred)) * 1.15
+        let score = direct + quiet * 12.0 + movePenalty
+        if score < bestScore {
+            bestScore = score
+            best = c
+        }
+    }
+    return best
+}
+
+func loadDeltaPriors(framePath: String, count: Int) -> [Int]? {
+    let dir = URL(fileURLWithPath: framePath).deletingLastPathComponent()
+    let path = dir.appendingPathComponent("deltas.txt").path
+    guard let text = try? String(contentsOfFile: path, encoding: .utf8) else { return nil }
+    let values = text.split(whereSeparator: { $0 == "\n" || $0 == "\r" || $0 == " " || $0 == "\t" }).compactMap { Int($0) }
+    return values.count >= count ? Array(values.prefix(count)) : nil
+}
+
+func estimateShiftSigs(_ aSig: [[Double]], _ bSig: [[Double]], _ h: Int, _ expected: Int) -> Int {
+    let stat = staticRows(aSig, bSig, h)
+    let maxS = h - MIN_OVERLAP
+    if maxS <= 8 { return 0 }
+    // 全范围永远搜：预期值只用来在"周期性内容"歧义时优先取靠近预期的解，
+    // 绝不能把真值挡在窗外(之前窗口上限=预期+25%，实际滚动是预期的2.3倍 → 测量全错 → 长图折叠丢内容)
+    let (fs, fc) = findScrollFull(aSig, bSig, stat, h, 4, maxS)
+    if expected > 0 {
+        let hi = min(maxS, max(Int(Double(expected) * 2.2), expected + 200))
+        let (ws, wc) = findScrollFull(aSig, bSig, stat, h, 4, hi)
+        if fs > 0 && fc < wc * 0.5 { return fs }   // 窗外有明显更好的匹配 → 预期值不可信
+        return ws
+    }
+    return fs
+}
+
+func estimateShift(_ aPath: String, _ bPath: String, _ expected: Int) -> Int {
+    guard let a = loadFrame(aPath), let b = loadFrame(bPath), a.w == b.w, a.h == b.h else { return 0 }
+    return estimateShiftSigs(a.sig, b.sig, a.h, expected)
+}
+
+// 探针：一次调用同时给出「画面变化千分比」和「滚动位移」。抓拍循环每帧都要这两个数，
+// 分两个进程(imgdiff+--shift)各解码一遍图太慢；且画面几乎没变(<10‰)时直接跳过位移搜索(到底时的快路径)。
+// 变化像素的判定标准与 imgdiff 完全一致(隔像素抽样、RGB差和>36)，Lua 侧阈值可直接沿用。
+func probe(_ aPath: String, _ bPath: String, _ expected: Int) {
+    guard let A = decodeRGBA(aPath), let B = decodeRGBA(bPath), A.w == B.w, A.h == B.h else {
+        print("DIFF 1000 SHIFT 0"); return
+    }
+    let n = A.w * A.h
+    var changed = 0, cnt = 0
+    var idx = 0
+    while idx < n {
+        let o = idx * 4
+        let d = abs(Int(A.px[o]) - Int(B.px[o])) + abs(Int(A.px[o + 1]) - Int(B.px[o + 1]))
+              + abs(Int(A.px[o + 2]) - Int(B.px[o + 2]))
+        if d > 36 { changed += 1 }
+        idx += 2; cnt += 1
+    }
+    let diff = Int(Double(changed) * 1000.0 / Double(max(cnt, 1)))
+    if diff < 10 { print("DIFF \(diff) SHIFT 0"); return }
+    let aSig = buildSig(A.px, A.w, A.h)
+    let bSig = buildSig(B.px, B.w, B.h)
+    print("DIFF \(diff) SHIFT \(estimateShiftSigs(aSig, bSig, A.h, expected))")
 }
 
 // 找“真正在滚动的正文栏”的左右边界：对比相邻两帧，固定不动的贴边浮窗/侧栏(整列几乎不变)被排除
@@ -122,119 +279,107 @@ func stitchToPNG(_ paths: [String], _ outPath: String) -> Int {
     for p in paths { if let f = loadFrame(p) { frames.append(f) } }
     guard let first = frames.first else { return 0 }
     let w = first.w, h = first.h
-    // 滚动是匀速的(实测相邻帧差异恒定)。全局求解：找一个统一滚动量 S*，使所有帧对的总代价最小。
-    // 50帧一起“投票”，单帧的歧义/噪声被抵消 → 比单帧中位数稳得多。
-    let INF = Double.greatestFiniteMagnitude
+    let expected = gExpectedScroll > 0 ? max(8, min(h - MIN_OVERLAP, gExpectedScroll)) : 0
     var stats: [[Bool]] = []
     for i in 1..<frames.count { stats.append(staticRows(frames[i - 1].sig, frames[i].sig, h)) }
-
-    func totalCost(_ S: Int, _ K: Int) -> (Double, Int) {     // 所有帧对在偏移 S 处的平均代价
-        var sum = 0.0, valid = 0
-        for i in 1..<frames.count {
-            let c = scrollCost(frames[i - 1].sig, frames[i].sig, stats[i - 1], h, S, K)
-            if c < INF { sum += c; valid += 1 }
-        }
-        return (valid > 0 ? sum / Double(valid) : INF, valid)
-    }
-    // 粗搜统一滚动量(步长8)
-    var bestS = h / 4, bestC = INF
-    var S = 100
-    while S <= h - MIN_OVERLAP {
-        let (c, v) = totalCost(S, MIN_OVERLAP)
-        if v > frames.count / 3 && c < bestC { bestC = c; bestS = S }
-        S += 8
-    }
-    // 细化 ±40 步长1 → 全局值精确到像素(累积50帧时1px误差=50px≈一行，所以这步至关重要)
-    let rlo = max(8, bestS - 40), rhi = min(h - MIN_OVERLAP, bestS + 40)
-    let Kr = max(MIN_OVERLAP, h - rhi)
-    var rs = rlo, scroll = bestS, rc = INF
-    while rs <= rhi { let (c, _) = totalCost(rs, Kr); if c < rc { rc = c; scroll = rs }; rs += 1 }
-    // 全局给出大概滚动量，再在它附近的【窄窗 ±130】内逐帧精确微调：
-    // 窗口比一行还窄(排除整行错锁的大跳)，256列指纹在窄窗内能精准定位每帧真实滚动量 → 消除接缝重影。
-    let margin = 70
-    let loS = max(8, scroll - margin), hiS = min(h - MIN_OVERLAP, scroll + margin)
-    let K2 = max(MIN_OVERLAP, h - hiS)
-    FileHandle.standardError.write("[debug] 全局统一滚动量=\(scroll) 微调窗=[\(loS),\(hiS)]\n".data(using: .utf8)!)
-
+    let deltaPriors = paths.first.flatMap { loadDeltaPriors(framePath: $0, count: max(0, frames.count - 1)) }
     var offsets = [0]
-    for i in 1..<frames.count {
-        let st = stats[i - 1]
-        // 重复帧(cur≈prev，到底)→0；否则取窄窗内的精确值(不强制 snap，因为真实滚动会有±10%波动)
-        let cAtScroll = scrollCost(frames[i - 1].sig, frames[i].sig, st, h, scroll, K2)
-        let (bs, _) = findScroll(frames[i - 1].sig, frames[i].sig, st, h, loS, hiS)
-        let s = (cAtScroll == INF) ? 0 : (bs > 0 ? bs : scroll)
-        offsets.append(offsets[i - 1] + s)
-    }
-    // ===== 双层平滑：5帧中位拉回孤立错锁 + 累积偏差校正(防止系统性漂移导致接缝叠半行) =====
-    var dl = [Int](); for i in 1..<offsets.count { dl.append(offsets[i] - offsets[i - 1]) }
-    var dl2 = dl
-    let medWin = Int(ProcessInfo.processInfo.environment["MED_WIN"] ?? "") ?? 2
-    let medThr = Int(ProcessInfo.processInfo.environment["MED_THR"] ?? "") ?? 25
-    for i in 0..<dl.count where dl[i] != 0 {
-        var win = [Int]()
-        for k in max(0, i - medWin)...min(dl.count - 1, i + medWin) where dl[k] != 0 { win.append(dl[k]) }
-        win.sort(); let med = win[win.count / 2]
-        if abs(dl[i] - med) > medThr { dl2[i] = med }   // 离群→拉回邻域中位数
-    }
-    // 第2层：累积偏差校正(可用 NOBIAS=1 关闭做对比)——假设滚动匀速，纯文字页有用，图文页可能制造折叠
-    if ProcessInfo.processInfo.environment["NOBIAS"] == nil {
-        let nzAvg: Double = { let nz = dl2.filter { $0 > 0 }; return nz.isEmpty ? Double(scroll) : Double(nz.reduce(0, +)) / Double(nz.count) }()
-        var bias = 0.0
-        for i in 0..<dl2.count where dl2[i] != 0 {
-            bias += Double(dl2[i]) - nzAvg
-            if bias > 15 { dl2[i] -= Int(bias); bias = 0 }
-            else if bias < -15 { dl2[i] -= Int(bias); bias = 0 }
+    if let priors = deltaPriors {
+        FileHandle.standardError.write("[debug] 使用实测滚动量: \(priors)\n".data(using: .utf8)!)
+        for i in 1..<frames.count {
+            let prior = max(1, min(h - MIN_OVERLAP, priors[i - 1]))
+            let margin = max(35, Int(Double(prior) * 0.16))
+            let loS = max(4, prior - margin)
+            let hiS = min(h - MIN_OVERLAP, prior + margin)
+            let (bs, bc) = findScrollFull(frames[i - 1].sig, frames[i].sig, stats[i - 1], h, loS, hiS)
+            // 全范围兜底：抓拍时的实测值也可能测错(搜索窗曾把真值挡在外面)；
+            // 若窗外有代价明显更低(<一半)的匹配，说明实测值不可信，改用全范围结果
+            let (fs, fc) = findScrollFull(frames[i - 1].sig, frames[i].sig, stats[i - 1], h, 4, h - MIN_OVERLAP)
+            var s: Int
+            if fs > 0 && (fs < loS || fs > hiS) && fc < bc * 0.5 {
+                FileHandle.standardError.write("[debug] 帧\(i) 实测\(prior)不可信(窗内代价\(Int(bc)) vs 全范围\(Int(fc))@\(fs)) → 用\(fs)\n".data(using: .utf8)!)
+                s = fs
+            } else {
+                s = bs > 0 ? bs : prior
+                if abs(s - prior) <= max(6, Int(Double(prior) * 0.025)) { s = prior }
+            }
+            offsets.append(offsets[i - 1] + s)
+        }
+    } else {
+        // 逐帧用全重叠区估算真实滚动量。真实网页会因为惯性、滚轮限速、懒加载而每步不同；
+        // 用一个全局滚动量会把图文页压缩/拉伸，产生横向碎层。
+        let searchLo: Int
+        let searchHi: Int
+        if expected > 0 {
+            let band = max(90, Int(Double(expected) * 0.45))
+            searchLo = max(4, expected - band)
+            searchHi = min(h - MIN_OVERLAP, expected + band)
+        } else {
+            searchLo = 4
+            searchHi = h - MIN_OVERLAP
+        }
+        FileHandle.standardError.write("[debug] 逐帧全重叠搜索窗=[\(searchLo),\(searchHi)]\n".data(using: .utf8)!)
+        for i in 1..<frames.count {
+            let (bs, _) = findScrollFull(frames[i - 1].sig, frames[i].sig, stats[i - 1], h, searchLo, searchHi)
+            var s = bs > 0 ? bs : (expected > 0 ? expected : max(1, h / 3))
+            if expected > 0 && s > 0 && abs(s - expected) <= max(6, Int(Double(expected) * 0.025)) {
+                s = expected
+            }
+            offsets.append(offsets[i - 1] + s)
         }
     }
-    // ===== 招A：接缝处精对齐 =====
-    var changedFrames = 0; var totalChange = 0
-    // 渲染时新增的是 frames[i] 顶部 dl[i] 行；这些行在 frame[i] 内对应 source-rows (h - dl[i] .. h)
-    // 它们应该跟 frame[i-1] 底部 dl[i] 行【外的下一段】内容相同——但我们这里反过来：
-    // 用 frame[i-1] 底部 80 行 (h-80..h) 作模板，在 frame[i] 里精确找它对应到哪一段
-    // 真实 delta = h - (该段在 cur 的起始行) - 80
-    let tplH = 80
-    for i in 0..<dl2.count where dl2[i] > 0 {
-        let prev = frames[i].sig, cur = frames[i + 1].sig
-        if h < tplH + 4 { continue }
-        // 模板 = prev 底部 tplH 行（视觉上相邻 i+1 帧顶部新增部分的"上一行"）
-        var bestDelta = dl2[i], bestCost = Double.greatestFiniteMagnitude
-        // 在 ±18 范围精搜
-        for d in max(1, dl2[i] - 18)...min(h - tplH - 4, dl2[i] + 18) {
-            // 真实 delta = d 时，prev 底部 tplH 行应等于 cur 第 (h - tplH - d .. h - d) 行
-            let curStart = h - tplH - d
-            if curStart < 0 || curStart + tplH > h { continue }
-            var cost = 0.0, cnt = 0
-            for r in 0..<tplH {
-                let pr = prev[h - tplH + r], cr = cur[curStart + r]
-                let rd = rowDist(pr, cr)
-                if rd < 5000 { cost += rd; cnt += 1 }     // 过滤异常行(纯静态/极端)
-            }
-            if cnt > tplH / 2 {
-                let avg = cost / Double(cnt)
-                if avg < bestCost { bestCost = avg; bestDelta = d }
-            }
+    // ===== 中位平滑：5帧中位拉回孤立错锁(仅在无实测滚动量时；有实测值时真实滚动本来就可能忽大忽小，
+    //        平滑会把正确的小步"纠正"成邻域值，制造丢失/重复) =====
+    if deltaPriors == nil {
+        var dl = [Int](); for i in 1..<offsets.count { dl.append(offsets[i] - offsets[i - 1]) }
+        var dl2 = dl
+        let medWin = Int(ProcessInfo.processInfo.environment["MED_WIN"] ?? "") ?? 2
+        let medThr = Int(ProcessInfo.processInfo.environment["MED_THR"] ?? "") ?? 25
+        for i in 0..<dl.count where dl[i] != 0 && i >= medWin && i + medWin < dl.count {
+            var win = [Int]()
+            for k in max(0, i - medWin)...min(dl.count - 1, i + medWin) where dl[k] != 0 { win.append(dl[k]) }
+            win.sort(); let med = win[win.count / 2]
+            if abs(dl[i] - med) > medThr { dl2[i] = med }   // 离群→拉回邻域中位数
         }
-        if bestDelta != dl2[i] { changedFrames += 1; totalChange += abs(bestDelta - dl2[i]) }
-        dl2[i] = bestDelta
+        offsets = [0]; for d in dl2 { offsets.append(offsets.last! + d) }
+    } else {
+        // 有实测值：核对总高度，偏差过大说明拼接可能丢/重内容，打日志便于诊断
+        let expectTotal = deltaPriors!.reduce(0, +)
+        let gotTotal = offsets.last ?? 0
+        if abs(expectTotal - gotTotal) > max(400, expectTotal / 8) {
+            FileHandle.standardError.write("[warn] 拼接总滚动 \(gotTotal)px 与实测合计 \(expectTotal)px 偏差较大\n".data(using: .utf8)!)
+        }
     }
-    FileHandle.standardError.write("[debug] 招A接缝精对齐: \(changedFrames)/\(dl2.count) 帧被修改,总变化=\(totalChange)px\n".data(using: .utf8)!)
-    offsets = [0]; for d in dl2 { offsets.append(offsets.last! + d) }
-    let totalH = offsets.last! + h
     var deltas = [Int](); for i in 1..<offsets.count { deltas.append(offsets[i] - offsets[i - 1]) }
-    FileHandle.standardError.write("[debug] 每帧滚动px: \(deltas)\n[debug] totalH=\(totalH) h=\(h)\n".data(using: .utf8)!)
+    var seams: [Int] = []
+    var previousSeam: Int? = nil
+    for i in 0..<deltas.count {
+        let seam = chooseSeam(prev: frames[i], cur: frames[i + 1], delta: deltas[i], previousSeam: previousSeam)
+        seams.append(seam)
+        previousSeam = seam
+    }
+
+    var segments: [(frame: Int, start: Int, end: Int)] = []
+    for i in 0..<frames.count {
+        let start = i == 0 ? 0 : seams[i - 1]
+        let rawEnd = i == frames.count - 1 ? h : deltas[i] + seams[i]
+        let end = max(start, min(h, rawEnd))
+        if end > start { segments.append((i, start, end)) }
+    }
+    let totalH = segments.reduce(0) { $0 + ($1.end - $1.start) }
+    FileHandle.standardError.write("[debug] 每帧滚动px: \(deltas)\n[debug] 接缝行: \(seams)\n[debug] totalH=\(totalH) h=\(h)\n".data(using: .utf8)!)
     guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: w, pixelsHigh: totalH, bitsPerSample: 8,
             samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { return 0 }
     guard let ctx = NSGraphicsContext(bitmapImageRep: rep) else { return 0 }
     NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = ctx
     let cg = ctx.cgContext   // 底部为原点, 1 单位=1 像素
-    cg.draw(frames[0].cg, in: CGRect(x: 0, y: totalH - h, width: w, height: h))   // 第一帧整张(顶部)
-    for i in 1..<frames.count {
-        let newH = offsets[i] - offsets[i - 1]      // 本帧新增高度
-        if newH <= 0 { continue }
-        cg.saveGState()
-        cg.clip(to: CGRect(x: 0, y: totalH - (offsets[i] + h), width: w, height: newH))  // 只画新增的底部
-        cg.draw(frames[i].cg, in: CGRect(x: 0, y: totalH - (offsets[i] + h), width: w, height: h))
-        cg.restoreGState()
+    var dstTop = 0
+    for seg in segments {
+        let segH = seg.end - seg.start
+        if let crop = frames[seg.frame].cg.cropping(to: CGRect(x: 0, y: seg.start, width: w, height: segH)) {
+            cg.draw(crop, in: CGRect(x: 0, y: totalH - dstTop - segH, width: w, height: segH))
+        }
+        dstTop += segH
     }
     NSGraphicsContext.restoreGraphicsState()
     // 检测重复段,写到 .dupes 给用户在编辑器里一键裁(自动裁会移位制造新错位,实测反而更糟,故不自动裁)
@@ -375,6 +520,7 @@ func removeDuplicates(_ rep: NSBitmapImageRep, around offsets: [Int], h: Int, w:
 func selftest() {
     let W = 300, TH = 1800, H = 600
     let offs = [0, 300, 600, 900, 1200]
+    gExpectedScroll = 300
     let dir = NSTemporaryDirectory() + "lstest"
     try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
     let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: W, pixelsHigh: TH, bitsPerSample: 8,
@@ -403,6 +549,11 @@ func selftest() {
 let args = CommandLine.arguments
 if args.contains("--selftest") {
     selftest()
+} else if args.count >= 4 && args[1] == "--shift" {
+    let expected = args.count >= 5 ? (Int(args[4]) ?? 0) : 0
+    print("SHIFT \(estimateShift(args[2], args[3], expected))")
+} else if args.count >= 4 && args[1] == "--probe" {
+    probe(args[2], args[3], args.count >= 5 ? (Int(args[4]) ?? 0) : 0)
 } else if args.count >= 3 {
     if args.count >= 4, let ev = Int(args[3]) { gExpectedScroll = ev }   // 期望滚动量(像素)
     let files = ((try? FileManager.default.contentsOfDirectory(atPath: args[1])) ?? [])

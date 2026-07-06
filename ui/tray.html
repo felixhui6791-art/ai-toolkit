@@ -75,7 +75,7 @@ async function load(){
 function render(){
   document.getElementById("cnt").textContent = `(${shots.length})`;
   const g = document.getElementById("grid");
-  if(shots.length===0){ g.innerHTML = `<div class="empty">还没有截图或录屏<br>截图(⌥A/⌥L)、录屏(⌥R)后会自动收集到这里</div>`; updateBtn(); return; }
+  if(shots.length===0){ g.innerHTML = `<div class="empty">还没有截图、录屏或 GIF<br>截图(⌥A/⌥L)、录屏(⌥R)、GIF录制后会自动收集到这里</div>`; updateBtn(); return; }
   const asc = [...shots].sort((a,b)=>a.ts-b.ts);              // 按先后(早→晚)编号
   const ord = new Map(asc.map((s,i)=>[s.name, i+1]));          // #1=最先，越大越晚
   const list = sortNewest ? [...asc].reverse() : asc;
@@ -92,6 +92,20 @@ function render(){
       <div class="dur">🎬 ${s.dur ? fmtDur(s.dur) : "录屏"}</div>
       <div class="acts">
         <span onclick="event.stopPropagation();openInApp('${nm}')">播放</span>
+        <span onclick="event.stopPropagation();reveal('${nm}')">访达</span>
+      </div>
+    </div>`;
+    }
+    if(s.kind === "gif"){
+      return `
+    <div class="item ${sel.has(s.name)?'sel':''}" onclick="toggle('${nm}')">
+      <div class="chk">${sel.has(s.name)?'✓':''}</div>
+      <div class="ord">#${ord.get(s.name)}</div>
+      <div class="time">${fmtTime(s.ts)}</div>
+      <img src="/shot?name=${encodeURIComponent(s.name)}" loading="lazy">
+      <div class="dur">🎞 GIF</div>
+      <div class="acts">
+        <span onclick="event.stopPropagation();openShot('${nm}')">打开</span>
         <span onclick="event.stopPropagation();reveal('${nm}')">访达</span>
       </div>
     </div>`;
@@ -133,7 +147,7 @@ async function del(names){
   await fetch("/api/shots/delete",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({names})});
   load();
 }
-function clearAll(){ if(shots.length && confirm("把全部 "+shots.length+" 项(截图/录屏)移到废纸篓？")) del(shots.map(s=>s.name)); }
+function clearAll(){ if(shots.length && confirm("把全部 "+shots.length+" 项(截图/录屏/GIF)移到废纸篓？")) del(shots.map(s=>s.name)); }
 function clearSelected(){ del([...sel]); }
 load();
 setInterval(load, 4000);   // 自动刷新，截图后会出现

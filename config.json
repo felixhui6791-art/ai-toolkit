@@ -7,6 +7,9 @@
   },
   "speech_language": "zh",
   "audio_device_index": "0",
+  "developer": {
+    "url_triggers": false
+  },
   "tools": {
     "dictation": {
       "name": "语音听写",
@@ -66,6 +69,15 @@
       "hotkey": "alt+r",
       "enabled": true,
       "kind": "record"
+    },
+    "gif": {
+      "name": "GIF录制",
+      "icon": "🎞",
+      "desc": "框选区域或整屏，最长默认10秒，停止后自动转成 GIF，适合表情包/短演示",
+      "hotkey": "alt+shift+g",
+      "enabled": true,
+      "kind": "gif",
+      "max_seconds": 10
     }
   },
   "presets": {
