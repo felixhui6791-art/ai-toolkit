@@ -32,7 +32,9 @@ fi
 echo "覆盖更新…"
 # -c 按内容比对(避免同长度文件如 VERSION 因时间戳被跳过)；不加 --delete：zip 里没有的本地文件(ffmpeg/models/.venv/wheels)原样保留
 rsync -ac --exclude '.git' --exclude '.venv' --exclude 'wheels' --exclude 'models' \
-  --exclude 'bin/ffmpeg' --exclude 'recordings' --exclude 'logs' "$SRC" "$PROJ/"
+  --exclude 'bin/ffmpeg' --exclude 'recordings' --exclude 'logs' \
+  --exclude 'setup/make_share_package.sh' --exclude 'setup/发布到GitHub.command' \
+  "$SRC" "$PROJ/"
 
 chmod +x "$PROJ/bin/ffmpeg" "$PROJ/screenshot/AIShot.app/Contents/MacOS/aishot" "$PROJ/screenshot/stitch" 2>/dev/null || true
 xattr -dr com.apple.quarantine "$PROJ/screenshot/AIShot.app" "$PROJ/screenshot/stitch" 2>/dev/null || true

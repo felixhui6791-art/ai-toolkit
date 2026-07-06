@@ -3,11 +3,20 @@
 set -e
 SRC="$(cd "$(dirname "$0")/.." && pwd)"        # 当前 ai-toolkit 项目
 OUT="$HOME/Downloads/本地AI工具集-安装包"
+ZIP="$HOME/Downloads/本地AI工具集-安装包.zip"
 APPS_HS="/Applications/Hammerspoon.app"
 APPS_OL="/Applications/Ollama.app"
 
+[ -d "$APPS_HS" ] || { echo "找不到 $APPS_HS，请先安装 Hammerspoon"; exit 2; }
+[ -d "$APPS_OL" ] || { echo "找不到 $APPS_OL，请先安装 Ollama"; exit 2; }
+[ -x "$SRC/bin/ffmpeg" ] || { echo "找不到 bin/ffmpeg，请先运行 setup/install_deps.sh"; exit 2; }
+[ -f "$SRC/models/sensevoice/model.int8.onnx" ] || { echo "找不到语音模型，请先运行 setup/install_deps.sh"; exit 2; }
+
 echo "=== 清理并新建打包目录 ==="
-rm -rf "$OUT"; mkdir -p "$OUT/apps"
+rm -rf "$OUT" "$ZIP"; mkdir -p "$OUT/apps"
+
+echo "=== 0) 编译截图程序，确保安装包带最新版 ==="
+bash "$SRC/screenshot/build.sh"
 
 echo "=== 1) 拷贝需要安装的 App（Hammerspoon + Ollama）==="
 ditto "$APPS_HS" "$OUT/apps/Hammerspoon.app"
@@ -15,8 +24,16 @@ ditto "$APPS_OL" "$OUT/apps/Ollama.app"
 
 echo "=== 2) 拷贝项目本体（含 ffmpeg / 截图程序 / SenseVoice 语音模型）==="
 rsync -a \
-  --exclude '.venv' --exclude '.git' --exclude 'recordings/*' --exclude 'logs/*' \
-  --exclude '*.wav' --exclude '__pycache__' --exclude '*.mov' \
+  --exclude '.git' --exclude '.venv' --exclude '.claude' \
+  --exclude '.DS_Store' --exclude '.longshot_test.html' --exclude 'PRODUCT_LOG.md' \
+  --exclude 'windows' --exclude 'wheels' --exclude 'recordings' --exclude 'logs' \
+  --exclude 'setup/make_share_package.sh' --exclude 'setup/发布到GitHub.command' \
+  --exclude '__pycache__' --exclude '*.pyc' --exclude '*.dSYM' \
+  --exclude '*.wav' --exclude '*.mov' --exclude '*.mp4' --exclude '*.m4v' --exclude '*.gif' \
+  --exclude '*.tiff' --exclude '*.log' --exclude '*.tmp' --exclude '*.zip' \
+  --exclude 'screenshot/analyze' --exclude 'screenshot/analyze_live' \
+  --exclude 'screenshot/dupcheck' --exclude 'screenshot/gentest' \
+  --exclude 'screenshot/gradshift' --exclude 'screenshot/imgdiff' \
   "$SRC/" "$OUT/ai-toolkit/"
 
 echo "=== 3) 预下载 Python 依赖 wheel（让朋友离线安装）==="
@@ -50,9 +67,18 @@ done
 
 echo "[2/5] 安装工具到 个人目录/Hui/ai-toolkit …"
 mkdir -p "$HOME/Hui"
+OLD_CFG=""
+if [ -f "$HOME/Hui/ai-toolkit/config.json" ]; then
+  OLD_CFG="$(mktemp)"
+  cp "$HOME/Hui/ai-toolkit/config.json" "$OLD_CFG"
+fi
 rm -rf "$HOME/Hui/ai-toolkit"
 ditto ai-toolkit "$HOME/Hui/ai-toolkit"
 PROJ="$HOME/Hui/ai-toolkit"
+if [ -n "$OLD_CFG" ] && [ -f "$PROJ/core/merge_config.py" ]; then
+  python3 "$PROJ/core/merge_config.py" "$OLD_CFG" "$PROJ/config.json" 2>/dev/null || cp "$OLD_CFG" "$PROJ/config.json"
+  rm -f "$OLD_CFG"
+fi
 xattr -dr com.apple.quarantine "$PROJ" 2>/dev/null
 chmod +x "$PROJ/bin/ffmpeg" "$PROJ/screenshot/AIShot.app/Contents/MacOS/aishot" "$PROJ/screenshot/stitch" 2>/dev/null
 
@@ -164,4 +190,9 @@ echo
 echo "=== 打包完成 ==="
 echo "位置: $OUT"
 du -sh "$OUT" 2>/dev/null
-echo "把这个文件夹整体发给朋友（AirDrop 或压缩成 zip 传网盘）即可。"
+echo
+echo "=== 生成 GitHub Release 用 zip ==="
+ditto -c -k --sequesterRsrc --keepParent "$OUT" "$ZIP"
+echo "zip: $ZIP"
+du -sh "$ZIP" 2>/dev/null
+echo "把 zip 上传到 GitHub Releases；普通用户下载解压后双击「① 双击我安装.command」。"
