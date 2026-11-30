@@ -24,15 +24,34 @@ SRC="$(ls -d "$TMP"/x/*/ 2>/dev/null | head -1)"
 [ -f "$SRC/hammerspoon/init.lua" ] || { echo "下载内容不像本工具集，已中止"; exit 5; }
 
 echo "合并配置（保留你的快捷键/模型/设置）…"
-if [ -f "$PROJ/config.json" ] && [ -f "$SRC/config.json" ]; then
-  python3 "$SRC/core/merge_config.py" "$PROJ/config.json" "$SRC/config.json" 2>/dev/null || \
-    cp "$PROJ/config.json" "$SRC/config.json"   # 万一合并脚本出错，至少别覆盖用户配置
+# 新版仓库只带公开的默认配置 config.default.json（旧版仓库带 config.json）。
+DEFAULT_CFG="$SRC/config.default.json"
+[ -f "$DEFAULT_CFG" ] || DEFAULT_CFG="$SRC/config.json"
+if [ -f "$DEFAULT_CFG" ]; then
+  if [ -f "$PROJ/config.json" ]; then
+    cp "$DEFAULT_CFG" "$TMP/merged.json"
+    if python3 "$SRC/core/merge_config.py" "$PROJ/config.json" "$TMP/merged.json" >/dev/null 2>&1; then
+      cp "$TMP/merged.json" "$SRC/config.json"
+    else
+      cp "$PROJ/config.json" "$SRC/config.json"   # 万一合并脚本出错，至少别覆盖用户配置
+    fi
+  else
+    cp "$DEFAULT_CFG" "$SRC/config.json"
+  fi
 fi
+
+echo "备份当前版本…"
+# 新版本有问题时，菜单栏更新流程会用这份备份自动还原。
+BACKUP="$PROJ/.update-backup"
+rm -rf "$BACKUP"
+rsync -a --exclude '.git' --exclude '.venv' --exclude 'wheels' --exclude 'models' \
+  --exclude 'bin/ffmpeg' --exclude 'recordings' --exclude 'logs' --exclude '.update-backup' \
+  "$PROJ/" "$BACKUP/"
 
 echo "覆盖更新…"
 # -c 按内容比对(避免同长度文件如 VERSION 因时间戳被跳过)；不加 --delete：zip 里没有的本地文件(ffmpeg/models/.venv/wheels)原样保留
 rsync -ac --exclude '.git' --exclude '.venv' --exclude 'wheels' --exclude 'models' \
-  --exclude 'bin/ffmpeg' --exclude 'recordings' --exclude 'logs' \
+  --exclude 'bin/ffmpeg' --exclude 'recordings' --exclude 'logs' --exclude '.update-backup' \
   --exclude 'setup/make_share_package.sh' --exclude 'setup/发布到GitHub.command' \
   "$SRC" "$PROJ/"
 

@@ -4,6 +4,8 @@
 # 不传 PROXY 也能跑，只是下载可能很慢。
 set -e
 PROJ="$(cd "$(dirname "$0")/.." && pwd)"
+# 仓库只带公开的默认配置；首次安装先生成个人用的 config.json。
+[ -f "$PROJ/config.json" ] || cp "$PROJ/config.default.json" "$PROJ/config.json"
 OLLAMA="/Applications/Ollama.app/Contents/Resources/ollama"
 PIP_MIRROR="${PIP_MIRROR:-https://pypi.tuna.tsinghua.edu.cn/simple}"
 
@@ -42,6 +44,12 @@ else
   cp /tmp/sv_extract/sherpa-onnx-sense-voice-*/tokens.txt "$MODEL_DIR/"
 fi
 echo "  ✅ SenseVoice 就绪"
+SPEECH_ENGINE=$("$PROJ/.venv/bin/python" -c 'import json,sys; print(json.load(open(sys.argv[1]))["models"].get("speech", "sensevoice-small"))' "$PROJ/config.json")
+if [ "$SPEECH_ENGINE" = "whisper-turbo" ]; then
+  bash "$PROJ/setup/install_speech_enhancements.sh" --whisper
+else
+  bash "$PROJ/setup/install_speech_enhancements.sh"
+fi
 
 echo "=== 3/3 下载 Qwen3 模型（按内存自动选大小）==="
 RAM=$(( $(sysctl -n hw.memsize) / 1024 / 1024 / 1024 ))

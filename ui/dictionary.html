@@ -1,0 +1,368 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>嗷嗷小盒 · 语音词典</title>
+<link rel="icon" href="/product-logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/settings_appearance.css">
+<script src="/settings_appearance.js"></script>
+<style>
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:-apple-system,"PingFang SC","Helvetica Neue",sans-serif;
+         color:var(--txt); }
+  .wrap { max-width:860px; margin:0 auto; padding:28px 20px 120px; }
+  .back { display:inline-flex; align-items:center; gap:5px; margin-bottom:22px; color:var(--accent);
+          text-decoration:none; font-size:14px; font-weight:600; border-radius:7px; padding:5px 7px 5px 2px; }
+  .back:hover { background:var(--tint-hover); }
+  .back:focus-visible { outline:3px solid rgba(10,132,255,.22); outline-offset:2px; }
+  h1 { display:flex; align-items:center; gap:9px; font-size:26px; margin:0 0 5px; }
+  h1 img { display:block; width:32px; height:32px; flex:0 0 32px; }
+  .subtitle { color:var(--sub); margin:0 0 24px; font-size:14px; line-height:1.5; }
+  h2 { font-size:15px; color:var(--sub); font-weight:600; margin:28px 0 12px; }
+  .row { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:16px 18px;
+         display:flex; align-items:center; justify-content:space-between; gap:16px; }
+  .row .label { font-size:15px; font-weight:600; }
+  .row .label small { display:block; color:var(--sub); font-weight:400; font-size:12px; margin-top:3px; }
+  .switch { position:relative; width:46px; height:28px; flex:0 0 auto; }
+  .switch input { position:absolute; opacity:0; pointer-events:none; }
+  .slider { position:absolute; inset:0; background:var(--grey); border-radius:999px; transition:.2s; cursor:pointer; }
+  .slider:before { content:""; position:absolute; width:22px; height:22px; left:3px; top:3px;
+                   background:#fff; border-radius:50%; transition:.2s; box-shadow:0 1px 2px rgba(0,0,0,.12); }
+  .switch input:checked + .slider { background:var(--green); }
+  .switch input:checked + .slider:before { transform:translateX(18px); }
+  .switch input:focus-visible + .slider { outline:3px solid rgba(10,132,255,.22); outline-offset:2px; }
+  .section-head { display:flex; align-items:flex-end; justify-content:space-between; gap:16px; margin:28px 0 12px; }
+  .section-head h2 { margin:0; }
+  .summary { color:var(--sub); font-size:12px; }
+  .dict-scene { background:var(--card); border:1px solid var(--line); border-radius:14px;
+                padding:15px 16px; margin-bottom:12px; }
+  .dict-head { display:flex; align-items:center; gap:10px; margin-bottom:10px; }
+  .dict-name { flex:1; min-width:0; border:0; border-bottom:1px solid transparent; padding:5px 2px;
+               font-size:15px; font-weight:600; color:var(--txt); background:transparent; }
+  .dict-name:focus { outline:0; border-bottom-color:var(--accent); }
+  .term-generator { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:9px; align-items:center; }
+  .term-input { width:100%; min-width:0; border:1px solid var(--line); border-radius:9px; padding:11px 12px;
+                font-size:14px; color:var(--txt); background:var(--field); }
+  .term-input:focus { outline:2px solid rgba(10,132,255,.18); border-color:var(--accent); }
+  .generate-btn { border:0; border-radius:9px; background:var(--action); color:#fff; padding:11px 15px;
+                  font-size:13px; font-weight:600; cursor:pointer; white-space:nowrap; }
+  .generate-btn:disabled { opacity:.55; cursor:default; }
+  .generate-btn:focus-visible { outline:3px solid rgba(10,132,255,.22); outline-offset:2px; }
+  .generate-status { min-height:20px; margin:7px 1px 0; color:var(--success); font-size:12px; line-height:1.5;
+                     overflow-wrap:anywhere; }
+  .generate-status.error { color:var(--red); }
+  .dict-advanced { margin-top:7px; }
+  .dict-advanced summary { display:flex; align-items:center; justify-content:space-between; gap:12px;
+                           color:var(--sub); font-size:12px; cursor:pointer; padding:5px 1px; }
+  .dict-advanced[open] summary { margin-bottom:7px; }
+  .dict-editor { width:100%; min-height:126px; resize:vertical; border:1px solid var(--line);
+                 border-radius:9px; padding:10px 12px; font:13px/1.65 ui-monospace,Menlo,monospace;
+                 color:var(--txt); background:var(--field); }
+  .dict-editor:focus { outline:2px solid rgba(10,132,255,.18); border-color:var(--accent); }
+  .dict-foot { display:flex; justify-content:space-between; align-items:center; gap:12px;
+               color:var(--sub); font-size:12px; margin-top:7px; }
+  .icon-btn { width:34px; height:34px; border:1px solid var(--line); border-radius:8px;
+              background:var(--card); color:var(--sub); font-size:19px; cursor:pointer; }
+  .icon-btn:hover { color:var(--red); border-color:var(--red); background:var(--hover); }
+  .icon-btn:focus-visible, .secondary:focus-visible, .save:focus-visible {
+    outline:3px solid rgba(10,132,255,.22); outline-offset:2px;
+  }
+  .empty { background:var(--card); border:1px dashed var(--line); border-radius:14px; padding:32px 18px;
+           color:var(--sub); font-size:14px; text-align:center; margin-bottom:12px; }
+  .secondary { border:1px solid var(--line); border-radius:9px; background:var(--card); color:var(--accent);
+               padding:9px 14px; font-size:13px; font-weight:600; cursor:pointer; }
+  .secondary:hover { background:var(--tint); }
+  .savebar { position:fixed; left:0; right:0; bottom:0; background:var(--bg);
+             border-top:1px solid var(--line); padding:14px 20px; }
+  .savebar .inner { max-width:860px; margin:0 auto; display:flex; align-items:center; gap:12px; justify-content:flex-end; }
+  .msg { color:var(--sub); font-size:13px; margin-right:auto; }
+  .save { background:var(--action); color:#fff; border:0; border-radius:10px;
+          padding:11px 22px; font-size:15px; font-weight:600; cursor:pointer; }
+  .save:disabled { opacity:.55; cursor:default; }
+  @media (max-width:680px) {
+    .wrap { padding-top:20px; }
+    .term-generator { grid-template-columns:1fr; }
+    .generate-btn { width:100%; }
+    .dict-foot { align-items:flex-start; flex-direction:column; gap:3px; }
+    .savebar .inner { flex-wrap:wrap; }
+    .msg { width:100%; margin:0; }
+  }
+</style>
+</head>
+<body>
+<main class="wrap">
+  <a class="back" href="/" onclick="return canLeave()"><span aria-hidden="true">‹</span> 返回控制面板</a>
+  <h1><img src="/product-logo.svg" alt="">语音词典</h1>
+  <p class="subtitle">只输入你想保留的标准词，系统会自动发散常见音译、拆写和误识别。保存后，从下一次语音听写开始生效。</p>
+
+  <div class="row">
+    <div class="label">启用语音词典<small>关闭后保留全部词条，但听写时不再进行纠正</small></div>
+    <label class="switch">
+      <input type="checkbox" id="speech-dict-enabled" aria-label="启用语音词典">
+      <span class="slider"></span>
+    </label>
+  </div>
+
+  <div class="section-head">
+    <h2>场景</h2>
+    <span class="summary" id="dict-summary"></span>
+  </div>
+  <div id="speech-scenes"></div>
+  <button class="secondary" type="button" onclick="addSpeechScene()">＋ 添加场景</button>
+</main>
+
+<div class="savebar"><div class="inner">
+  <span class="msg" id="msg"></span>
+  <a class="secondary" href="/" onclick="return canLeave()" style="text-decoration:none;">返回控制面板</a>
+  <button class="save" id="save-btn" type="button" onclick="saveDictionary()">保存词典</button>
+</div></div>
+
+<script>
+let DICTIONARY = null;
+let DIRTY = false;
+
+function esc(value){
+  return String(value == null ? "" : value)
+    .replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;")
+    .replaceAll('"',"&quot;").replaceAll("'","&#39;");
+}
+
+function dictionaryEntriesText(entries){
+  return (entries||[]).map(entry=>{
+    if(typeof entry === "string") return entry;
+    const term = String((entry&&entry.term)||"").trim();
+    const aliases = Array.isArray(entry&&entry.aliases) ? entry.aliases.filter(Boolean) : [];
+    return term + (aliases.length ? " = " + aliases.join(", ") : "");
+  }).filter(Boolean).join("\n");
+}
+
+function parseDictionaryEntries(text){
+  return String(text||"").split(/\r?\n/).map(line=>line.trim()).filter(Boolean).map(line=>{
+    const match = line.match(/^(.+?)[=＝](.*)$/);
+    const term = (match ? match[1] : line).trim();
+    const aliases = match ? match[2].split(/[,，|｜]/).map(x=>x.trim()).filter(Boolean) : [];
+    return {term, aliases};
+  }).filter(entry=>entry.term);
+}
+
+function sceneId(){
+  return `scene-${Date.now()}-${Math.random().toString(36).slice(2,7)}`;
+}
+
+function ensureDictionary(value){
+  const dictionary = value && typeof value === "object" ? value : {};
+  if(!Array.isArray(dictionary.scenes)) dictionary.scenes = [];
+  if(typeof dictionary.enabled !== "boolean") dictionary.enabled = true;
+  return dictionary;
+}
+
+function collectDictionary(){
+  const scenes = [...document.querySelectorAll(".dict-scene")].map(scene=>({
+    id:scene.dataset.id || sceneId(),
+    name:scene.querySelector(".dict-name").value.trim() || "未命名场景",
+    enabled:scene.querySelector(".dict-scene-enabled").checked,
+    entries:parseDictionaryEntries(scene.querySelector(".dict-editor").value)
+  }));
+  return {enabled:document.getElementById("speech-dict-enabled").checked, scenes};
+}
+
+function syncDictionary(){
+  DICTIONARY = collectDictionary();
+}
+
+function updateSummary(){
+  const dictionary = collectDictionary();
+  const enabledScenes = dictionary.scenes.filter(scene=>scene.enabled).length;
+  const entries = dictionary.scenes.reduce((total,scene)=>total+scene.entries.length,0);
+  document.getElementById("dict-summary").textContent = `${enabledScenes} 个场景启用 · ${entries} 个词条`;
+}
+
+function renderDictionary(){
+  document.getElementById("speech-dict-enabled").checked = DICTIONARY.enabled !== false;
+  const scenes = DICTIONARY.scenes || [];
+  document.getElementById("speech-scenes").innerHTML = scenes.length ? scenes.map((scene,index)=>{
+    const entries = dictionaryEntriesText(scene.entries);
+    const count = parseDictionaryEntries(entries).length;
+    return `<section class="dict-scene" data-id="${esc(scene.id||sceneId())}">
+      <div class="dict-head">
+        <input class="dict-name" value="${esc(scene.name||"未命名场景")}" aria-label="场景名称">
+        <label class="switch" title="启用场景">
+          <input class="dict-scene-enabled" type="checkbox" aria-label="启用${esc(scene.name||"当前")}场景" ${scene.enabled===false?"":"checked"}>
+          <span class="slider"></span>
+        </label>
+        <button class="icon-btn" type="button" title="删除场景" aria-label="删除场景" onclick="removeSpeechScene(${index})">×</button>
+      </div>
+      <div class="term-generator">
+        <input class="term-input" maxlength="80" placeholder="输入想保留的词，例如 Codex" aria-label="输入${esc(scene.name||"当前场景")}的标准词">
+        <button class="generate-btn" type="button" onclick="generateTerm(this)">自动生成并加入</button>
+      </div>
+      <div class="generate-status" aria-live="polite"></div>
+      <details class="dict-advanced">
+        <summary><span>查看或手动调整生成结果</span><span class="dict-count">${count} 个词条</span></summary>
+        <textarea class="dict-editor" spellcheck="false" placeholder="Codex = code x, 扣戴克斯" oninput="updateDictionaryCount(this)">${esc(entries)}</textarea>
+        <div class="dict-foot"><span>高级编辑：标准词 = 常见误识别（多个别名用逗号分开）</span></div>
+      </details>
+    </section>`;
+  }).join("") : '<div class="empty">还没有场景，点击下方“添加场景”开始创建。</div>';
+  updateSummary();
+}
+
+function markDirty(){
+  DIRTY = true;
+  document.getElementById("msg").textContent = "有未保存的修改";
+  updateSummary();
+}
+
+function addSpeechScene(){
+  syncDictionary();
+  DICTIONARY.scenes.push({id:sceneId(),name:"新场景",enabled:true,entries:[]});
+  renderDictionary();
+  markDirty();
+  const names = document.querySelectorAll(".dict-name");
+  if(names.length){ names[names.length-1].focus(); names[names.length-1].select(); }
+}
+
+function removeSpeechScene(index){
+  syncDictionary();
+  DICTIONARY.scenes.splice(index,1);
+  renderDictionary();
+  markDirty();
+}
+
+function updateDictionaryCount(editor){
+  editor.closest(".dict-scene").querySelector(".dict-count").textContent = `${parseDictionaryEntries(editor.value).length} 个词条`;
+  markDirty();
+}
+
+function normalizedKey(value){
+  return String(value||"").trim().replace(/\s+/g," ").toLocaleLowerCase();
+}
+
+function mergeGeneratedEntry(editor, term, aliases){
+  const entries = parseDictionaryEntries(editor.value);
+  const termKey = normalizedKey(term);
+  let entry = entries.find(item=>normalizedKey(item.term)===termKey);
+  if(!entry){
+    entry = {term, aliases:[]};
+    entries.push(entry);
+  }
+  const seen = new Set([termKey, ...(entry.aliases||[]).map(normalizedKey)]);
+  for(const alias of aliases||[]){
+    const clean = String(alias||"").trim().replace(/\s+/g," ");
+    const key = normalizedKey(clean);
+    if(clean && !seen.has(key)){
+      entry.aliases.push(clean);
+      seen.add(key);
+    }
+  }
+  editor.value = dictionaryEntriesText(entries);
+  updateDictionaryCount(editor);
+  return entry;
+}
+
+async function generateTerm(button){
+  const scene = button.closest(".dict-scene");
+  const input = scene.querySelector(".term-input");
+  const editor = scene.querySelector(".dict-editor");
+  const status = scene.querySelector(".generate-status");
+  const term = input.value.trim().replace(/\s+/g," ");
+  if(!term){
+    status.textContent = "先输入一个想保留的词";
+    status.classList.add("error");
+    input.focus();
+    return;
+  }
+  button.disabled = true;
+  input.disabled = true;
+  status.classList.remove("error");
+  status.textContent = `正在为“${term}”生成常见误识别…`;
+  try{
+    const response = await fetch("/api/dictionary/expand",{
+      method:"POST",
+      headers:{"Content-Type":"application/json","X-AIToolkit":"1"},
+      body:JSON.stringify({term,scene:scene.querySelector(".dict-name").value.trim()||"通用"})
+    });
+    const data = await response.json();
+    if(!response.ok) throw new Error(data.error||"生成失败");
+    const entry = mergeGeneratedEntry(editor,data.term||term,data.aliases||[]);
+    input.value = "";
+    const result = entry.aliases.length ? `${entry.term} = ${entry.aliases.join(", ")}` : entry.term;
+    status.textContent = data.source==="fallback"
+      ? `已用基础规则加入：${result}`
+      : `已自动生成：${result}`;
+  }catch(error){
+    status.textContent = error.message||"生成失败，请稍后重试";
+    status.classList.add("error");
+  }finally{
+    button.disabled = false;
+    input.disabled = false;
+    input.focus();
+  }
+}
+
+function canLeave(){
+  if(!DIRTY) return true;
+  if(!window.confirm("词典还有未保存的修改，确定离开吗？")) return false;
+  DIRTY = false;
+  return true;
+}
+
+async function loadDictionary(){
+  const msg = document.getElementById("msg");
+  try{
+    const response = await fetch("/api/dictionary");
+    if(!response.ok) throw new Error("load failed");
+    DICTIONARY = ensureDictionary(await response.json());
+    renderDictionary();
+    document.getElementById("speech-dict-enabled").addEventListener("change", markDirty);
+    document.getElementById("speech-scenes").addEventListener("change", event=>{
+      if(event.target.matches(".dict-name, .dict-scene-enabled")) markDirty();
+    });
+    document.getElementById("speech-scenes").addEventListener("input", event=>{
+      if(event.target.matches(".dict-name")) markDirty();
+    });
+    document.getElementById("speech-scenes").addEventListener("keydown", event=>{
+      if(event.target.matches(".term-input") && event.key==="Enter"){
+        event.preventDefault();
+        event.target.nextElementSibling.click();
+      }
+    });
+  }catch(error){
+    msg.textContent = "词典读取失败，请返回控制面板后重试";
+  }
+}
+
+async function saveDictionary(){
+  const button = document.getElementById("save-btn");
+  const msg = document.getElementById("msg");
+  syncDictionary();
+  button.disabled = true;
+  msg.textContent = "正在保存…";
+  try{
+    const response = await fetch("/api/dictionary",{
+      method:"POST",
+      headers:{"Content-Type":"application/json","X-AIToolkit":"1"},
+      body:JSON.stringify(DICTIONARY)
+    });
+    if(!response.ok) throw new Error("save failed");
+    DIRTY = false;
+    msg.textContent = "已保存 ✅ 下次听写开始生效";
+    setTimeout(()=>{ if(!DIRTY) msg.textContent=""; },4000);
+  }catch(error){
+    msg.textContent = "保存失败，请稍后重试";
+  }finally{
+    button.disabled = false;
+  }
+}
+
+window.addEventListener("beforeunload", event=>{
+  if(!DIRTY) return;
+  event.preventDefault();
+  event.returnValue = "";
+});
+
+loadDictionary();
+</script>
+</body>
+</html>

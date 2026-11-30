@@ -2,8 +2,8 @@
 # 在"我"的机器上运行，生成给朋友的一键安装包（含所有软件，唯独 Qwen3 大模型安装时再下）
 set -e
 SRC="$(cd "$(dirname "$0")/.." && pwd)"        # 当前 ai-toolkit 项目
-OUT="$HOME/Downloads/本地AI工具集-安装包"
-ZIP="$HOME/Downloads/本地AI工具集-安装包.zip"
+OUT="$HOME/Downloads/嗷嗷小盒-安装包"
+ZIP="$HOME/Downloads/嗷嗷小盒-安装包.zip"
 APPS_HS="/Applications/Hammerspoon.app"
 APPS_OL="/Applications/Ollama.app"
 
@@ -24,7 +24,8 @@ ditto "$APPS_OL" "$OUT/apps/Ollama.app"
 
 echo "=== 2) 拷贝项目本体（含 ffmpeg / 截图程序 / SenseVoice 语音模型）==="
 rsync -a \
-  --exclude '.git' --exclude '.venv' --exclude '.claude' \
+  --exclude '.git' --exclude '.venv' --exclude '.claude' --exclude '.update-backup' \
+  --exclude 'models/whisper-turbo' --exclude 'config.json' \
   --exclude '.DS_Store' --exclude '.longshot_test.html' --exclude 'PRODUCT_LOG.md' \
   --exclude 'windows' --exclude 'wheels' --exclude 'recordings' --exclude 'logs' \
   --exclude 'setup/make_share_package.sh' --exclude 'setup/发布到GitHub.command' \
@@ -35,10 +36,14 @@ rsync -a \
   --exclude 'screenshot/dupcheck' --exclude 'screenshot/gentest' \
   --exclude 'screenshot/gradshift' --exclude 'screenshot/imgdiff' \
   "$SRC/" "$OUT/ai-toolkit/"
+# 朋友拿到的是去掉个人信息（麦克风、个人词条等）的默认配置，不是你本机的 config.json。
+python3 "$SRC/core/make_default_config.py" "$SRC/config.json" "$OUT/ai-toolkit/config.default.json"
+cp "$OUT/ai-toolkit/config.default.json" "$OUT/ai-toolkit/config.json"
+# Whisper 增强模型约 1.5GB，不打进安装包（否则超过 GitHub 单文件 2GB 上限）；需要的人装好后单独下载。
 
 echo "=== 3) 预下载 Python 依赖 wheel（让朋友离线安装）==="
 mkdir -p "$OUT/ai-toolkit/wheels"
-"$SRC/.venv/bin/pip" download -q sherpa-onnx numpy -d "$OUT/ai-toolkit/wheels" || \
+"$SRC/.venv/bin/pip" download -q sherpa-onnx numpy 'opencc-python-reimplemented==0.1.7' 'mlx-whisper==0.4.3' -d "$OUT/ai-toolkit/wheels" || \
   echo "  (wheel 预下载失败，朋友安装时会联网装，不影响)"
 
 echo "=== 4) 生成朋友用的安装器 install.command ==="
@@ -46,11 +51,14 @@ cat > "$OUT/① 双击我安装.command" <<'INSTALL'
 #!/bin/bash
 cd "$(dirname "$0")"
 echo "==============================================="
-echo "   本地 AI 工具集 · 安装中（请勿关闭此窗口）"
+echo "   嗷嗷小盒 · 安装中（请勿关闭此窗口）"
 echo "==============================================="
 
-# 检查 python3
-if ! command -v python3 >/dev/null 2>&1; then
+FAILED=""
+fail(){ FAILED="$FAILED\n  · $1"; echo "    ⚠️ $1"; }
+
+# 检查命令行工具（新 Mac 上 /usr/bin/python3 只是一个占位程序，必须先装命令行工具才能用）
+if ! xcode-select -p >/dev/null 2>&1 || ! python3 -c "import venv" >/dev/null 2>&1; then
   echo "需要先安装命令行工具，系统会弹窗，请点【安装】，装完后再次双击本文件。"
   xcode-select --install
   exit 0
@@ -72,9 +80,20 @@ if [ -f "$HOME/Hui/ai-toolkit/config.json" ]; then
   OLD_CFG="$(mktemp)"
   cp "$HOME/Hui/ai-toolkit/config.json" "$OLD_CFG"
 fi
+# 重装时保留已下载的模型、录音和日志，只替换程序文件。
+KEEP="$(mktemp -d)"
+for item in models recordings logs; do
+  [ -e "$HOME/Hui/ai-toolkit/$item" ] && mv "$HOME/Hui/ai-toolkit/$item" "$KEEP/$item"
+done
 rm -rf "$HOME/Hui/ai-toolkit"
-ditto ai-toolkit "$HOME/Hui/ai-toolkit"
+ditto ai-toolkit "$HOME/Hui/ai-toolkit" || fail "复制工具文件失败（磁盘空间不足？）"
 PROJ="$HOME/Hui/ai-toolkit"
+for item in models recordings logs; do
+  [ -e "$KEEP/$item" ] || continue
+  if ditto "$KEEP/$item" "$PROJ/$item"; then rm -rf "$KEEP/$item"
+  else fail "旧的 $item 没能放回（磁盘空间不足？），原文件暂存在：$KEEP/$item ，请手动拷回 $PROJ/"; fi
+done
+rmdir "$KEEP" 2>/dev/null
 if [ -n "$OLD_CFG" ] && [ -f "$PROJ/core/merge_config.py" ]; then
   python3 "$PROJ/core/merge_config.py" "$OLD_CFG" "$PROJ/config.json" 2>/dev/null || cp "$OLD_CFG" "$PROJ/config.json"
   rm -f "$OLD_CFG"
@@ -83,11 +102,16 @@ xattr -dr com.apple.quarantine "$PROJ" 2>/dev/null
 chmod +x "$PROJ/bin/ffmpeg" "$PROJ/screenshot/AIShot.app/Contents/MacOS/aishot" "$PROJ/screenshot/stitch" 2>/dev/null
 
 echo "[3/5] 配置语音引擎（Python）…"
-python3 -m venv "$PROJ/.venv"
-"$PROJ/.venv/bin/pip" install -q -U pip 2>/dev/null
-if ! "$PROJ/.venv/bin/pip" install -q --no-index --find-links "$PROJ/wheels" sherpa-onnx numpy 2>/dev/null; then
-  echo "    离线包不匹配，改为联网安装…"
-  "$PROJ/.venv/bin/pip" install -q sherpa-onnx numpy -i https://pypi.tuna.tsinghua.edu.cn/simple
+if ! python3 -m venv "$PROJ/.venv"; then
+  fail "语音引擎环境创建失败"
+else
+  "$PROJ/.venv/bin/pip" install -q -U pip 2>/dev/null
+  if ! "$PROJ/.venv/bin/pip" install -q --no-index --find-links "$PROJ/wheels" sherpa-onnx numpy 'opencc-python-reimplemented==0.1.7' 'mlx-whisper==0.4.3' 2>/dev/null; then
+    echo "    离线包不匹配，改为联网安装…"
+    "$PROJ/.venv/bin/pip" install -q sherpa-onnx numpy 'opencc-python-reimplemented==0.1.7' 'mlx-whisper==0.4.3' -i https://pypi.tuna.tsinghua.edu.cn/simple \
+      || fail "语音引擎组件下载失败（检查网络后重新双击安装）"
+  fi
+  "$PROJ/.venv/bin/python" -c "import sherpa_onnx, numpy" 2>/dev/null || fail "语音引擎组件不可用，听写和截图翻译暂时不能用"
 fi
 
 echo "[4/5] 让 Hammerspoon 加载工具集 + 设为开机启动…"
@@ -113,6 +137,15 @@ echo "    已把推荐型号设为 $MODEL（按内存 ${RAM}GB）——还没下
 
 open -a Hammerspoon
 echo
+if [ -n "$FAILED" ]; then
+  echo "==============================================="
+  echo "  ⚠️ 安装没有完全成功，以下步骤出了问题："
+  printf "$FAILED\n"
+  echo
+  echo "  处理后重新双击本文件即可（已下载的模型会保留）。"
+  echo "==============================================="
+  exit 1
+fi
 echo "==============================================="
 echo "  安装完成！还差两步："
 echo
@@ -120,7 +153,7 @@ echo "  ① 授予权限：系统设置 → 隐私与安全性，把 Hammerspoon
 echo "       · 辅助功能   · 麦克风   · 屏幕录制与系统录音"
 echo
 echo "  ② 选并下载一个大模型（翻译/润色/总结要用；听写、截图、录屏不需要它）："
-echo "       点屏幕右上角 🤖 → 打开控制面板 → 在『文本大脑』选一个型号 → 点【下载】"
+echo "       点屏幕右上角的工具集图标 → 控制面板 → 在『文本大脑』选一个型号 → 点【下载】"
 echo "       内存小就选小的(4B/8B)，大就选大的(14B)；下完自动可用。"
 echo
 echo "  详见『使用说明.txt』。"
@@ -130,7 +163,7 @@ chmod +x "$OUT/① 双击我安装.command"
 
 echo "=== 5) 生成使用说明 ==="
 cat > "$OUT/使用说明.txt" <<'GUIDE'
-本地 AI 工具集 · 使用说明
+嗷嗷小盒 · 使用说明
 ========================================
 
 【安装】（安装包里不含大模型，所以装得很快；模型你自己挑一个下）
@@ -146,7 +179,7 @@ cat > "$OUT/使用说明.txt" <<'GUIDE'
 
 3. 选并下载一个「文本大脑」大模型（只有 翻译/润色/总结 要用它；
    语音听写、截图、长截图、录屏 都不需要它，可以先不下）：
-   · 点屏幕右上角 🤖 →「打开控制面板」。
+   · 点屏幕右上角的工具集图标 →「控制面板」。
    · 在「文本大脑」那一行的下拉框里选一个型号 → 点【下载】，会在你电脑上下载：
        Qwen3 1.7B  ~1.4GB（8GB 内存可跑）
        Qwen3 4B    ~2.5GB（建议 8–16GB）
@@ -155,7 +188,7 @@ cat > "$OUT/使用说明.txt" <<'GUIDE'
        Qwen3 30B   ~18GB （建议 48GB 以上）
      内存小就选小的。下载要联网，较大的要几分钟到几十分钟，下完自动设为当前模型。
 
-【怎么用】（屏幕右上角有 🤖 图标就代表在运行；点它能打开控制面板改快捷键/换模型）
+【怎么用】（屏幕右上角有工具集图标就代表在运行；点它打开控制面板，点击快捷键框后直接按新按键即可修改）
   🎙 语音听写 ：按一下"右⌘"开始说话，再按一下"右⌘"结束，自动出字
   📸 截图标注 ：按 ⌥A，鼠标移到窗口/按钮上自动高亮(空格切窗口/元素)→单击截取
                  或拖拽框选 → 标注/钉图/提字(OCR)/翻译/保存/复制
@@ -164,16 +197,21 @@ cat > "$OUT/使用说明.txt" <<'GUIDE'
                  (纯画面无声音，存到「影片/录屏收集」)
   🎞 GIF录制  ：按 ⌥⇧G，框选区域或整屏录成 GIF 动图(默认最长10秒)；
                  再按一次/点菜单栏🟣/Esc 停止，自动转成 GIF 存到「影片/录屏收集」
-  🌐 划词翻译 ：选中文字按 ⌥T
+  🌐 框选翻译 ：按 ⌥T 后拖拽框选屏幕区域，在旁边逐句对照；点英文旁的扬声器听该词或句子
   ✨ 划词润色 ：选中文字按 ⌥P
   📝 划词总结 ：选中文字按 ⌥S
   📦 收集架   ：按 ⌥G，右侧抽屉看所有截图、录屏和 GIF，可复制/播放/删除
 
+【可选：更准的听写引擎 Whisper】（约 1.5GB，安装包里不带）
+  · 默认用安装包自带的 SenseVoice，中文听写够用。
+  · 想要中英混说更准：打开「终端」，粘贴下面这行回车，下完在控制面板「语音识别模型」里切到 Whisper：
+      bash ~/Hui/ai-toolkit/setup/install_speech_enhancements.sh --whisper
+
 【自动更新】（作者改进了功能后，你这边会收到提醒）
-  · 作者发布新版后，你屏幕右上角 🤖 图标会变成 🤖🔴，
+  · 作者发布新版后，你屏幕右上角的工具集图标旁会显示红点，
     点开菜单会有「🆕 有新版本 → 点此更新」，点一下就自动更新到最新，
     你自己改的快捷键、选的模型、设置都会保留不变。
-  · 也可以随时点 🤖 →「检查更新」手动看有没有新版。
+  · 也可以随时点工具集图标 →「检查更新」手动看有没有新版。
 
 【要求】
   · 必须是 Apple 芯片的 Mac（M1/M2/M3/M4/M5）。

@@ -1,0 +1,296 @@
+{
+  "update_repo": "felixhui6791-art/ai-toolkit",
+  "models": {
+    "base_url": "http://localhost:11434",
+    "text": "qwen3:14b",
+    "speech": "sensevoice-small"
+  },
+  "speech_language": "auto",
+  "speech": {
+    "denoise": false,
+    "vad": true,
+    "scene_id": "",
+    "microphone": "",
+    "chinese_script": "simplified"
+  },
+  "speech_dictionary": {
+    "enabled": true,
+    "scenes": [
+      {
+        "id": "general",
+        "name": "通用",
+        "enabled": true,
+        "entries": [
+          {
+            "term": "ChatGPT",
+            "aliases": [
+              "chat gpt",
+              "Chat G P T",
+              "查特GPT",
+              "查特GPG"
+            ]
+          },
+          {
+            "term": "OpenAI",
+            "aliases": [
+              "open ai",
+              "Open A I",
+              "欧盆AI"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "ai-development",
+        "name": "AI 与开发",
+        "enabled": true,
+        "entries": [
+          {
+            "term": "Codex",
+            "aliases": [
+              "code x",
+              "扣戴克斯",
+              "扣袋克斯",
+              "考戴克斯"
+            ]
+          },
+          {
+            "term": "GitHub",
+            "aliases": [
+              "git hub",
+              "Git Hub",
+              "鸡特哈布",
+              "基特哈布"
+            ]
+          },
+          {
+            "term": "Hammerspoon",
+            "aliases": [
+              "hammer spoon",
+              "哈默斯普恩"
+            ]
+          },
+          {
+            "term": "Ollama",
+            "aliases": [
+              "o llama",
+              "欧拉马",
+              "奥拉马"
+            ]
+          },
+          {
+            "term": "Qwen",
+            "aliases": [
+              "q wen",
+              "Q Wen",
+              "千问"
+            ]
+          },
+          {
+            "term": "SenseVoice",
+            "aliases": [
+              "sense voice",
+              "森斯沃伊斯"
+            ]
+          },
+          {
+            "term": "obsidian",
+            "aliases": [
+              "哦布赛迪安",
+              "哦布赛丁",
+              "哦布赛丹",
+              "哦布赛甸",
+              "哦布赛坚",
+              "O塞顶"
+            ]
+          },
+          {
+            "term": "context",
+            "aliases": [
+              "con text",
+              "con tex",
+              "con teck",
+              "con tek",
+              "con tsek",
+              "con tseck",
+              "con tse",
+              "con tseh"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "product-business",
+        "name": "产品与业务",
+        "enabled": false,
+        "entries": [
+          {
+            "term": "PRD",
+            "aliases": [
+              "P R D",
+              "屁阿迪",
+              "产品需求文档"
+            ]
+          },
+          {
+            "term": "MVP",
+            "aliases": [
+              "M V P",
+              "最小可行产品"
+            ]
+          },
+          {
+            "term": "PMF",
+            "aliases": [
+              "P M F",
+              "产品市场匹配"
+            ]
+          },
+          {
+            "term": "OKR",
+            "aliases": [
+              "O K R"
+            ]
+          },
+          {
+            "term": "KPI",
+            "aliases": [
+              "K P I"
+            ]
+          },
+          {
+            "term": "ROI",
+            "aliases": [
+              "R O I"
+            ]
+          },
+          {
+            "term": "GMV",
+            "aliases": [
+              "G M V"
+            ]
+          },
+          {
+            "term": "SaaS",
+            "aliases": [
+              "saas",
+              "S A A S"
+            ]
+          },
+          {
+            "term": "ToB",
+            "aliases": [
+              "to b",
+              "T O B",
+              "面向企业"
+            ]
+          },
+          {
+            "term": "ToC",
+            "aliases": [
+              "to c",
+              "T O C",
+              "面向消费者"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "custom",
+        "name": "自定义",
+        "enabled": true,
+        "entries": []
+      }
+    ]
+  },
+  "audio_device_index": "0",
+  "developer": {
+    "url_triggers": false
+  },
+  "live_translate": {
+    "target_language": "简体中文",
+    "refresh_seconds": 6,
+    "auto_refresh": false,
+    "max_chars": 6000,
+    "max_lines": 120,
+    "dense_chars": 650,
+    "dense_lines": 10,
+    "display_mode": "panel",
+    "speech_rate": 170
+  },
+  "tools": {
+    "dictation": {
+      "name": "语音听写",
+      "icon": "🎙",
+      "desc": "本地语音转文字，支持按场景纠正术语和黑话",
+      "hotkey": "rightcmd",
+      "enabled": true,
+      "kind": "speech"
+    },
+    "translate": {
+      "name": "框选翻译",
+      "icon": "🌐",
+      "desc": "框选屏幕区域，逐句对照翻译并可朗读英文原文",
+      "hotkey": "rightoption",
+      "enabled": true,
+      "kind": "live_translate",
+      "preset": "translate"
+    },
+    "polish": {
+      "name": "划词润色",
+      "icon": "✨",
+      "desc": "选中文字，润色得更通顺自然",
+      "hotkey": "alt+p",
+      "enabled": true,
+      "kind": "text",
+      "preset": "polish"
+    },
+    "summarize": {
+      "name": "划词总结",
+      "icon": "📝",
+      "desc": "选中文字，提炼成要点",
+      "hotkey": "alt+s",
+      "enabled": true,
+      "kind": "text",
+      "preset": "summarize"
+    },
+    "screenshot": {
+      "name": "截图标注",
+      "icon": "📸",
+      "desc": "框选截图，可钉图/复制/保存/提字(OCR)/翻译",
+      "hotkey": "alt+a",
+      "enabled": true,
+      "kind": "screenshot"
+    },
+    "longshot": {
+      "name": "长截图",
+      "icon": "📜",
+      "desc": "框选区域→慢慢向下滚动→自动连拍拼成一张长图",
+      "hotkey": "alt+l",
+      "enabled": true,
+      "kind": "longshot"
+    },
+    "record": {
+      "name": "录屏",
+      "icon": "🎬",
+      "desc": "框选区域或整屏，录成 mov 视频；再按一次/点菜单栏🔴/Esc 停止，存到「影片/录屏收集」",
+      "hotkey": "alt+r",
+      "enabled": true,
+      "kind": "record"
+    },
+    "gif": {
+      "name": "GIF录制",
+      "icon": "🎞",
+      "desc": "框选区域或整屏，最长默认10秒，停止后自动转成 GIF，适合表情包/短演示",
+      "hotkey": "alt+shift+g",
+      "enabled": true,
+      "kind": "gif",
+      "max_seconds": 10
+    }
+  },
+  "presets": {
+    "translate": "你是专业翻译。把下面的内容翻译成简体中文；如果原文已经全部是中文，则改为翻译成英文；中英混合的内容也整体翻译成简体中文。必须把全部内容逐句翻译，只输出译文，不要输出原文，不要任何解释。",
+    "polish": "你是中文润色助手。把下面这段话改写得更通顺、自然、专业，保持原意和语言。只输出润色后的结果，不要解释。",
+    "summarize": "你是总结助手。用简洁的中文提炼下面内容的要点，可用要点列表。只输出总结，不要解释。"
+  }
+}

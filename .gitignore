@@ -33,3 +33,15 @@ screenshot/dupcheck
 screenshot/gentest
 screenshot/gradshift
 screenshot/imgdiff
+.update-backup
+
+# 个人配置不公开；仓库里只放 config.default.json
+config.json
+# 敏感/个人文件不进公开仓库
+.env
+*.pem
+*.p12
+*.mobileprovision
+*.m4a
+*.aiff
+*.mp3

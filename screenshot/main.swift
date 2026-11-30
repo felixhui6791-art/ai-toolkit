@@ -4,52 +4,81 @@ import Vision
 let PROJ = (NSHomeDirectory() as NSString).appendingPathComponent("Hui/ai-toolkit")
 
 // ===== OCR / 翻译 =====
+func ocrText(_ image: NSImage) -> String {
+    guard let t = image.tiffRepresentation, let b = NSBitmapImageRep(data: t), let cg = b.cgImage else { return "" }
+    let req = VNRecognizeTextRequest()
+    req.recognitionLevel = .accurate
+    req.recognitionLanguages = ["zh-Hans", "en-US"]
+    req.usesLanguageCorrection = true
+    do {
+        try VNImageRequestHandler(cgImage: cg, options: [:]).perform([req])
+    } catch {
+        return ""
+    }
+    let obs = req.results ?? []
+    return obs.compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n")
+}
+
+func ocrJSON(_ image: NSImage) -> String {
+    guard let t = image.tiffRepresentation, let b = NSBitmapImageRep(data: t), let cg = b.cgImage else { return "[]" }
+    let req = VNRecognizeTextRequest()
+    req.recognitionLevel = .accurate
+    req.recognitionLanguages = ["zh-Hans", "en-US"]
+    req.usesLanguageCorrection = true
+    do {
+        try VNImageRequestHandler(cgImage: cg, options: [:]).perform([req])
+    } catch {
+        return "[]"
+    }
+    let items: [[String: Any]] = (req.results ?? []).compactMap { obs in
+        guard let text = obs.topCandidates(1).first?.string.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
+        let b = obs.boundingBox
+        return [
+            "text": text,
+            "x": b.minX,
+            "y": 1.0 - b.maxY,
+            "w": b.width,
+            "h": b.height,
+        ]
+    }.sorted {
+        let ay = $0["y"] as? CGFloat ?? 0
+        let by = $1["y"] as? CGFloat ?? 0
+        if abs(ay - by) > 0.018 { return ay < by }
+        return ($0["x"] as? CGFloat ?? 0) < ($1["x"] as? CGFloat ?? 0)
+    }
+    guard let data = try? JSONSerialization.data(withJSONObject: items, options: []),
+          let s = String(data: data, encoding: .utf8) else { return "[]" }
+    return s
+}
+
 func runOCR(_ image: NSImage, _ completion: @escaping (String) -> Void) {
-    guard let t = image.tiffRepresentation, let b = NSBitmapImageRep(data: t), let cg = b.cgImage else { completion(""); return }
-    let req = VNRecognizeTextRequest { req, _ in
-        let obs = req.results as? [VNRecognizedTextObservation] ?? []
-        let s = obs.compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n")
+    DispatchQueue.global().async {
+        let s = ocrText(image)
         DispatchQueue.main.async { completion(s) }
     }
-    req.recognitionLevel = .accurate; req.recognitionLanguages = ["zh-Hans", "en-US"]; req.usesLanguageCorrection = true
-    DispatchQueue.global().async { try? VNImageRequestHandler(cgImage: cg, options: [:]).perform([req]) }
 }
-func normalize(_ s: String) -> String { s.lowercased().filter { !$0.isWhitespace } }
-
-func llmTranslateOnce(_ userPrompt: String) -> String {
-    let tmp = NSTemporaryDirectory() + "aishot_ocr.txt"
-    try? userPrompt.write(toFile: tmp, atomically: true, encoding: .utf8)
-    let p = Process(); p.executableURL = URL(fileURLWithPath: PROJ + "/.venv/bin/python")
-    p.arguments = [PROJ + "/core/llm.py", "--system", "你是翻译引擎，只输出译文本身。", "--infile", tmp]
-    let outPipe = Pipe(), errPipe = Pipe(); p.standardOutput = outPipe; p.standardError = errPipe
-    try? p.run(); p.waitUntilExit()
-    let out = (String(data: outPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-    if out.isEmpty {
-        let err = (String(data: errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        return err.isEmpty ? "" : "翻译失败：\(err)"
-    }
-    return out
+func pngData(_ image: NSImage) -> Data? {
+    guard let t = image.tiffRepresentation, let b = NSBitmapImageRep(data: t) else { return nil }
+    return b.representation(using: .png, properties: [:])
 }
-
-func translate(_ text: String) -> String {
-    // 强力指令：连文件名/术语也翻，避免模型把英文当专有名词照抄
-    let prompt1 = "把下面的内容翻译成简体中文：其中的英文单词/短语都要译成中文意思，即使它是文件名、文件夹名或技术术语也必须翻译（例如 core=核心、bin=程序目录、logs=日志、models=模型、tools=工具、setup=配置、ui=界面、README=自述文件）。保留文件后缀(如 .md/.json)。已经是中文的原样保留。只输出结果，不要原文、不要解释：\n\n\(text)"
-    var out = llmTranslateOnce(prompt1)
-    if out.isEmpty || normalize(out) == normalize(text) {
-        let prompt2 = "下面每一项请改写成简体中文，把所有英文都译成中文意思，禁止照抄原文，只输出中文：\n\n\(text)"
-        let retry = llmTranslateOnce(prompt2)
-        if !retry.isEmpty { out = retry }
-    }
-    return out.isEmpty ? "（翻译失败，请重试一次）" : out
-}
-func saveToLibrary(_ image: NSImage) {
+/// 存一份到「截图收集」。失败时返回原因（磁盘满、没有权限等），由调用方提示用户。
+@discardableResult
+func saveToLibrary(_ image: NSImage) -> String? {
     let lib = (NSHomeDirectory() as NSString).appendingPathComponent("Pictures/截图收集")
-    try? FileManager.default.createDirectory(atPath: lib, withIntermediateDirectories: true)
-    let fmt = DateFormatter(); fmt.dateFormat = "yyyyMMdd_HHmmss_SSS"
-    let path = lib + "/截图_" + fmt.string(from: Date()) + ".png"
-    if let t = image.tiffRepresentation, let b = NSBitmapImageRep(data: t), let png = b.representation(using: .png, properties: [:]) {
-        try? png.write(to: URL(fileURLWithPath: path))
+    do {
+        try FileManager.default.createDirectory(atPath: lib, withIntermediateDirectories: true)
+        let fmt = DateFormatter(); fmt.dateFormat = "yyyyMMdd_HHmmss_SSS"
+        let path = lib + "/截图_" + fmt.string(from: Date()) + ".png"
+        guard let png = pngData(image) else { return "无法生成图片" }
+        try png.write(to: URL(fileURLWithPath: path), options: .atomic)
+        return nil
+    } catch {
+        return error.localizedDescription
     }
+}
+func showSaveProblem(_ title: String, _ detail: String) {
+    let alert = NSAlert(); alert.messageText = title; alert.informativeText = detail
+    alert.addButton(withTitle: "确定"); NSApp.activate(ignoringOtherApps: true); alert.runModal()
 }
 
 func showResult(_ title: String, _ text: String) {
@@ -61,12 +90,13 @@ func showResult(_ title: String, _ text: String) {
 enum Tool { case none, rect, arrow, pen, highlighter, mosaic, text, eraser }
 struct Annotation { var tool: Tool; var color: NSColor; var width: CGFloat
     var rect: CGRect = .zero; var points: [CGPoint] = []; var p0: CGPoint = .zero; var p1: CGPoint = .zero
-    var text: String = ""; var fontSize: CGFloat = 20; var cache: NSImage?; var cacheRect: CGRect = .zero }
+    var text: String = ""; var fontSize: CGFloat = 20; var textWidth: CGFloat = 320; var bold = false
+    var cache: NSImage?; var cacheRect: CGRect = .zero }
 
 // ===================================================================
 //  ShotView：定格全屏图 + 选区(可调整) + 标注，全部一层完成
 // ===================================================================
-class ShotView: NSView, NSTextFieldDelegate {
+class ShotView: NSView, NSTextViewDelegate {
     let image: NSImage
     lazy var imageCG: CGImage? = { guard let t = image.tiffRepresentation, let b = NSBitmapImageRep(data: t) else { return nil }; return b.cgImage }()
     var sel: CGRect = .zero; var hasSel = false
@@ -76,11 +106,23 @@ class ShotView: NSView, NSTextFieldDelegate {
     var tool: Tool = .none; var color: NSColor = .systemRed; var width: CGFloat = 4; var mosaicWidth: CGFloat = 32
     enum EraserMode { case whole, partial }
     var eraserMode: EraserMode = .whole; var eraserWidth: CGFloat = 24; var didEraseWhole = false
-    enum Mode { case idle, creatingSel, movingSel, resizing, drawing, erasing }
+    enum Mode { case idle, creatingSel, movingSel, resizing, drawing, erasing, editingAnnotation }
     var mode: Mode = .idle; var dragHandle: Handle = .none
     var dragMouse: CGPoint = .zero; var dragRect: CGRect = .zero; var createOrigin: CGPoint = .zero
-    var activeField: NSTextField?
+    var selectedAnnotation: Int?
+    var originalAnnotation: Annotation?
+    var annotationUndoPushed = false
+    var annotationPreviousRedo: [[Annotation]] = []
+    var textEditor: AnnotationTextView?
+    var editingTextIndex: Int?
+    var textOrigin: CGPoint = .zero
+    var textFontSize: CGFloat = 20
+    var textBold = false
+    var onStyleChanged: (() -> Void)?
     var onSelChanged: (() -> Void)?
+    var onEditStarted: (() -> Void)?
+    var translationRects: [CGRect] = [] { didSet { needsDisplay = true } }
+    var readingTranslation = false { didSet { needsDisplay = true } }
     var rScale: CGFloat = 1; var rOff: CGPoint = .zero
     let hh: CGFloat = 9
     var cursor: CGPoint = .zero; var hasCursor = false
@@ -108,12 +150,16 @@ class ShotView: NSView, NSTextFieldDelegate {
         cursor = convert(e.locationInWindow, from: nil); hasCursor = true
         setNeedsDisplay(NSRect(x: cursor.x-pad, y: cursor.y-pad, width: pad*2, height: pad*2))
     }
-    override func flagsChanged(with e: NSEvent) { if e.modifierFlags.contains(.shift) { colorHex.toggle(); needsDisplay = true } }
+    override func flagsChanged(with e: NSEvent) {
+        if mode == .drawing { updateShape(to: cursor, constrained: e.modifierFlags.contains(.shift)); needsDisplay = true }
+        else if mode == .editingAnnotation { updateAnnotationEdit(to: cursor, constrained: e.modifierFlags.contains(.shift)) }
+        else if tool == .none && selectedAnnotation == nil && e.modifierFlags.contains(.shift) { colorHex.toggle(); needsDisplay = true }
+    }
 
     // —— 撤销 ——
     func pushUndo() { undoStack.append(anns); redoStack.removeAll() }
-    func undo() { guard let s = undoStack.popLast() else { return }; redoStack.append(anns); anns = s; needsDisplay = true }
-    func redo() { guard let s = redoStack.popLast() else { return }; undoStack.append(anns); anns = s; needsDisplay = true }
+    func undo() { finishText(); guard let s = undoStack.popLast() else { return }; redoStack.append(anns); anns = s; selectedAnnotation = nil; needsDisplay = true; onStyleChanged?() }
+    func redo() { finishText(); guard let s = redoStack.popLast() else { return }; undoStack.append(anns); anns = s; selectedAnnotation = nil; needsDisplay = true; onStyleChanged?() }
 
     // —— 坐标映射（屏显=原样；导出=减选区原点再放大）——
     func sclP(_ p: CGPoint) -> CGPoint { CGPoint(x: (p.x - rOff.x) * rScale, y: (p.y - rOff.y) * rScale) }
@@ -151,15 +197,22 @@ class ShotView: NSView, NSTextFieldDelegate {
             let p = NSBezierPath(); p.lineWidth = a.width*5*rScale; p.lineCapStyle = .round; p.lineJoinStyle = .round
             p.move(to: sclP(a.points[0])); for q in a.points.dropFirst() { p.line(to: sclP(q)) }; p.stroke()
         case .mosaic: drawMosaicStroke(a)
-        case .text: a.text.draw(at: sclP(a.p0), withAttributes: [.font: NSFont.boldSystemFont(ofSize: a.fontSize*rScale), .foregroundColor: a.color])
+        case .text: drawTextAnnotation(a)
         case .none, .eraser: break
         }
     }
     func drawArrow(_ from: CGPoint, _ to: CGPoint, _ lw: CGFloat) {
-        let p = NSBezierPath(); p.lineWidth = lw; p.lineCapStyle = .round; p.move(to: from); p.line(to: to)
-        let ang = atan2(to.y-from.y, to.x-from.x), len = max(12, lw*4)
-        for da in [CGFloat.pi*0.83, -CGFloat.pi*0.83] { p.move(to: to); p.line(to: CGPoint(x: to.x+cos(ang+da)*len, y: to.y+sin(ang+da)*len)) }
-        p.stroke()
+        let length = hypot(to.x-from.x, to.y-from.y)
+        guard length > 0.5 else { return }
+        let ux = (to.x-from.x)/length, uy = (to.y-from.y)/length
+        let head = min(max(10*rScale, lw*3.2), length*0.45)
+        let half = head*0.48
+        let base = CGPoint(x: to.x-ux*head, y: to.y-uy*head)
+        let p = NSBezierPath(); p.lineWidth = min(lw, length*0.2); p.lineCapStyle = .round
+        p.move(to: from); p.line(to: CGPoint(x: base.x+ux*1.5*rScale, y: base.y+uy*1.5*rScale)); p.stroke()
+        let tip = NSBezierPath(); tip.move(to: to)
+        tip.line(to: CGPoint(x: base.x-uy*half, y: base.y+ux*half))
+        tip.line(to: CGPoint(x: base.x+uy*half, y: base.y-ux*half)); tip.close(); tip.fill()
     }
     func mosaicBrushSize(_ w: CGFloat) -> CGFloat { w }
     func ensureMosaicSmallImage() -> NSImage? {
@@ -190,10 +243,13 @@ class ShotView: NSView, NSTextFieldDelegate {
         if a.points.count == 1 {
             NSBezierPath(ovalIn: NSRect(x: sclP(a.points[0]).x - d/2, y: sclP(a.points[0]).y - d/2, width: d, height: d)).addClip()
         } else {
-            let p = NSBezierPath(); p.lineWidth = d; p.lineCapStyle = .round; p.lineJoinStyle = .round
-            p.move(to: sclP(a.points[0])); for q in a.points.dropFirst() { p.line(to: sclP(q)) }
-            let fillPath = NSBezierPath(cgPath: p.cgPath.copy(strokingWithWidth: d, lineCap: .round, lineJoin: .round, miterLimit: 10))
-            fillPath.addClip()
+            // 用 CGPath 计算笔刷轮廓（macOS 13 可用；NSBezierPath.cgPath 需要 macOS 14）。
+            let p = CGMutablePath()
+            p.move(to: sclP(a.points[0])); for q in a.points.dropFirst() { p.addLine(to: sclP(q)) }
+            if let context = NSGraphicsContext.current?.cgContext {
+                context.addPath(p.copy(strokingWithWidth: d, lineCap: .round, lineJoin: .round, miterLimit: 10))
+                context.clip()
+            }
         }
         drawMosaicSourceAligned()
         NSGraphicsContext.restoreGraphicsState()
@@ -265,7 +321,7 @@ class ShotView: NSView, NSTextFieldDelegate {
         if layered { ctx.cgContext.endTransparencyLayer() }
     }
     func drawCurrentAnnotations() {
-        var items = anns
+        var items = anns.enumerated().filter { textEditor == nil || $0.offset != editingTextIndex }.map(\.element)
         if let c = cur { items.append(c) }
         drawAnnotationStack(items)
     }
@@ -292,6 +348,7 @@ class ShotView: NSView, NSTextFieldDelegate {
         if editor {                                   // 编辑器模式：整图为画布，直接画标注，无变暗/控制点/放大镜
             rScale = 1; rOff = .zero
             drawCurrentAnnotations()
+            drawAnnotationSelection()
             // 在可疑接缝位置画橙色提示横线 + 右侧 chip 标记
             for d in dupes {
                 let yy = CGFloat(d.y), oh = CGFloat(d.off)
@@ -320,7 +377,12 @@ class ShotView: NSView, NSTextFieldDelegate {
             rScale = 1; rOff = .zero
             NSGraphicsContext.saveGraphicsState(); NSBezierPath(rect: sel).addClip()
             drawCurrentAnnotations()
+            drawAnnotationSelection()
             NSGraphicsContext.restoreGraphicsState()
+            NSColor.systemOrange.setStroke()
+            for rect in translationRects {
+                let outline = NSBezierPath(rect: rect.insetBy(dx: -2, dy: -2)); outline.lineWidth = 2; outline.stroke()
+            }
             NSColor.systemBlue.setStroke(); let bp = NSBezierPath(rect: sel); bp.lineWidth = 2; bp.stroke()
             NSColor.white.setFill()
             for (_, hr) in handleRects() { let d = NSBezierPath(ovalIn: hr.insetBy(dx: 2, dy: 2)); d.fill(); NSColor.systemBlue.setStroke(); d.lineWidth = 1.5; d.stroke() }
@@ -334,7 +396,7 @@ class ShotView: NSView, NSTextFieldDelegate {
             let sz = banner.size(withAttributes: at)
             banner.draw(at: NSPoint(x: bounds.midX - sz.width / 2, y: 22), withAttributes: at)
         }
-        if tool == .none && hasCursor { drawLoupe() }
+        if tool == .none && selectedAnnotation == nil && hasCursor && !readingTranslation { drawLoupe() }
         drawEraserCursor()
         drawEraserHint()
     }
@@ -395,7 +457,10 @@ class ShotView: NSView, NSTextFieldDelegate {
     }
     func hit(_ a: Annotation, _ p: CGPoint) -> Bool {
         switch a.tool {
-        case .rect: return abs(a.rect.minX-p.x) < 8 || abs(a.rect.maxX-p.x) < 8 || abs(a.rect.minY-p.y) < 8 || abs(a.rect.maxY-p.y) < 8
+        case .rect:
+            let tolerance = max(5, a.width/2+3)
+            return a.rect.insetBy(dx: -tolerance, dy: -tolerance).contains(p)
+                && !a.rect.insetBy(dx: tolerance, dy: tolerance).contains(p)
         case .mosaic:
             if a.points.isEmpty { return a.rect.contains(p) }
             let r = mosaicBrushSize(a.width) / 2 + 8
@@ -406,18 +471,26 @@ class ShotView: NSView, NSTextFieldDelegate {
             return false
         case .pen, .highlighter: return a.points.contains { hypot($0.x-p.x, $0.y-p.y) < a.width*2 + 8 }
         case .arrow: return distSeg(p, a.p0, a.p1) < a.width + 8
-        case .text: return CGRect(x: a.p0.x, y: a.p0.y - a.fontSize, width: 220, height: a.fontSize*1.5).contains(p)
+        case .text: return textBounds(a).insetBy(dx: -3, dy: -3).contains(p)
         default: return false
         }
     }
     @discardableResult
-    func eraseAt(_ p: CGPoint) -> Bool { let n = anns.count; anns.removeAll { hit($0, p) }; let changed = anns.count != n; if changed { needsDisplay = true }; return changed }
+    func eraseAt(_ p: CGPoint) -> Bool { let n = anns.count; anns.removeAll { hit($0, p) }; let changed = anns.count != n; if changed { selectedAnnotation = nil; needsDisplay = true }; return changed }
 
     // —— 鼠标 ——
     override func mouseDown(with e: NSEvent) {
+        onEditStarted?()
         let p = convert(e.locationInWindow, from: nil)
+        cursor = p; hasCursor = true
+        finishText()
+        window?.makeFirstResponder(self)
         if selectOnly && e.clickCount >= 2 && hasSel && sel.contains(p) { confirmSelectOnly(); return }  // 双击确认
-        if !editor {
+        if !selectOnly && (editor || sel.contains(p)) && [.none, .rect, .arrow, .text].contains(tool)
+            && !e.modifierFlags.contains(.option), beginAnnotationEdit(at: p, clicks: e.clickCount) { return }
+        selectedAnnotation = nil
+        if tool != .none && !editor && !sel.contains(p) { needsDisplay = true; return }
+        if !editor && (tool == .none || selectOnly) {
             let h = handleAt(p)
             if hasSel && h != .none && h != .move { mode = .resizing; dragHandle = h; dragRect = sel; dragMouse = p; return }
         }
@@ -430,7 +503,7 @@ class ShotView: NSView, NSTextFieldDelegate {
             pushUndo(); mode = .erasing
             if eraserMode == .whole { didEraseWhole = eraseAt(p) }
             else { cur = Annotation(tool: .eraser, color: .clear, width: eraserWidth); cur?.points = [p] }
-        case .text: startText(at: p)
+        case .text: if editor || sel.contains(p) { startText(at: p) }
         default:
             pushUndo(); mode = .drawing; cur = Annotation(tool: tool, color: color, width: tool == .mosaic ? mosaicWidth : width)
             if tool == .pen || tool == .highlighter || tool == .mosaic { cur?.points = [p] } else { cur?.p0 = p; cur?.p1 = p; cur?.rect = CGRect(origin: p, size: .zero) }
@@ -441,6 +514,7 @@ class ShotView: NSView, NSTextFieldDelegate {
         let p = convert(e.locationInWindow, from: nil)
         cursor = p; hasCursor = true
         switch mode {
+        case .editingAnnotation: updateAnnotationEdit(to: p, constrained: e.modifierFlags.contains(.shift))
         case .creatingSel: sel = norm(CGRect(x: createOrigin.x, y: createOrigin.y, width: p.x-createOrigin.x, height: p.y-createOrigin.y))
         case .movingSel: sel = dragRect.offsetBy(dx: p.x-dragMouse.x, dy: p.y-dragMouse.y)
         case .resizing: sel = resize(dragRect, dragHandle, p)
@@ -451,7 +525,7 @@ class ShotView: NSView, NSTextFieldDelegate {
                     let minStep = max(2, mosaicBrushSize(c.width) * 0.18)
                     if let last = c.points.last, hypot(p.x-last.x, p.y-last.y) >= minStep { c.points.append(p) }
                 }
-                else { c.p1 = p; c.rect = CGRect(x: min(c.p0.x, p.x), y: min(c.p0.y, p.y), width: abs(p.x - c.p0.x), height: abs(p.y - c.p0.y)) }
+                else { c.p1 = constrainedEndpoint(from: c.p0, to: p, tool: c.tool, constrained: e.modifierFlags.contains(.shift)); c.rect = rectBetween(c.p0, c.p1) }
                 cur = c
             }
         case .erasing:
@@ -466,6 +540,7 @@ class ShotView: NSView, NSTextFieldDelegate {
     }
     override func mouseUp(with e: NSEvent) {
         switch mode {
+        case .editingAnnotation: originalAnnotation = nil; annotationUndoPushed = false
         case .creatingSel, .movingSel, .resizing: sel = norm(sel); onSelChanged?()
         case .drawing:
             if let c = cur { var keep = true
@@ -473,7 +548,8 @@ class ShotView: NSView, NSTextFieldDelegate {
                 else if c.tool == .mosaic { keep = !c.points.isEmpty }
                 else if c.tool == .arrow { keep = hypot(c.p1.x-c.p0.x, c.p1.y-c.p0.y) > 5 }
                 else if c.tool == .pen || c.tool == .highlighter { keep = c.points.count > 1 }
-                if keep { anns.append(c) } else if !undoStack.isEmpty { undoStack.removeLast() } }
+                if keep { anns.append(c); if [.rect,.arrow,.text].contains(c.tool) { selectedAnnotation = anns.count-1 } }
+                else if !undoStack.isEmpty { undoStack.removeLast() } }
             cur = nil
         case .erasing:
             if eraserMode == .partial {
@@ -485,14 +561,28 @@ class ShotView: NSView, NSTextFieldDelegate {
         mode = .idle; needsDisplay = true
     }
     override func keyDown(with e: NSEvent) {
-        if e.keyCode == 53 { NSApp.terminate(nil); return }   // ESC
+        if handleAnnotationKey(e) { return }
+        if e.keyCode == 53 {                                                    // ESC
+            if editor, let editorWindow = window as? EditorWindow { editorWindow.performClose(nil); return }
+            onEditStarted?(); NSApp.terminate(nil); return
+        }
         if selectOnly && (e.keyCode == 36 || e.keyCode == 76) { confirmSelectOnly(); return }   // 回车确认
-        if e.keyCode == 48, tool == .eraser { eraserMode = eraserMode == .whole ? .partial : .whole; needsDisplay = true; return }   // Tab：橡皮整条/局部切换
+        if e.keyCode == 48, tool == .eraser { eraserMode = eraserMode == .whole ? .partial : .whole; needsDisplay = true; onStyleChanged?(); return }   // Tab：橡皮整条/局部切换
         if (e.charactersIgnoringModifiers ?? "").lowercased() == "c", tool == .none, let c = colorAt(cursor) {
             NSPasteboard.general.clearContents(); NSPasteboard.general.setString(colorString(c), forType: .string)
             copiedFlash = true; needsDisplay = true
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { self.copiedFlash = false; self.needsDisplay = true }
         }
+    }
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if textEditor == nil && event.modifierFlags.contains(.command)
+            && event.charactersIgnoringModifiers?.lowercased() == "z" { return handleAnnotationKey(event) }
+        return super.performKeyEquivalent(with:event)
+    }
+    override func rightMouseDown(with event: NSEvent) {
+        if cur != nil || mode == .editingAnnotation { _ = cancelAnnotationEdit() }
+        finishText(); selectedAnnotation = nil; tool = .none; mode = .idle
+        needsDisplay = true; onStyleChanged?()
     }
 
     func confirmSelectOnly() {
@@ -502,33 +592,31 @@ class ShotView: NSView, NSTextFieldDelegate {
         }
         NSApp.terminate(nil)
     }
-    func startText(at p: CGPoint) {
-        pushUndo()
-        let tf = NSTextField(frame: NSRect(x: p.x, y: p.y - 13, width: 240, height: 26))
-        tf.font = NSFont.boldSystemFont(ofSize: 20); tf.textColor = color; tf.backgroundColor = .clear
-        tf.isBordered = true; tf.focusRingType = .none; tf.placeholderString = "输入文字，回车确认"; tf.delegate = self
-        addSubview(tf); activeField = tf; window?.makeFirstResponder(tf)
-    }
-    func controlTextDidEndEditing(_ n: Notification) {
-        guard let tf = activeField else { return }
-        let s = tf.stringValue, o = tf.frame.origin; tf.removeFromSuperview(); activeField = nil
-        if !s.isEmpty { var a = Annotation(tool: .text, color: color, width: width); a.text = s; a.p0 = CGPoint(x: o.x+2, y: o.y+4); anns.append(a); needsDisplay = true }
-        else if !undoStack.isEmpty { undoStack.removeLast() }
-        window?.makeFirstResponder(self)
-    }
-
     // —— 导出：裁剪选区 + 合成标注 ——
     func result() -> NSImage? {
+        finishText()
         guard hasSel, let cg = imageCG else { return nil }
         let sc = CGFloat(cg.width) / bounds.width   // 用真实像素宽，兼容 Retina
         let pr = CGRect(x: sel.minX*sc, y: sel.minY*sc, width: sel.width*sc, height: sel.height*sc)
-        guard let cropped = cg.cropping(to: pr) else { return nil }
-        let out = NSImage(size: NSSize(width: pr.width, height: pr.height)); out.lockFocusFlipped(true)
-        NSImage(cgImage: cropped, size: NSSize(width: pr.width, height: pr.height)).draw(in: NSRect(x: 0, y: 0, width: pr.width, height: pr.height))
-        rScale = sc; rOff = sel.origin
+            .integral.intersection(CGRect(x: 0, y: 0, width: cg.width, height: cg.height))
+        guard !pr.isEmpty, let cropped = cg.cropping(to: pr),
+              let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: cropped.width,
+                pixelsHigh: cropped.height, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
+                isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
+              let graphics = NSGraphicsContext(bitmapImageRep: bitmap) else { return nil }
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        let context = graphics.cgContext
+        context.draw(cropped, in: CGRect(origin: .zero, size: pr.size))
+        context.translateBy(x: 0, y: pr.height)
+        context.scaleBy(x: 1, y: -1)
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: true)
+        rScale = sc; rOff = CGPoint(x: pr.minX/sc, y: pr.minY/sc)
         drawAnnotationStack(anns)
         rScale = 1; rOff = .zero
-        out.unlockFocus(); return out
+        let out = NSImage(size: pr.size)
+        out.addRepresentation(bitmap)
+        return out
     }
 }
 
@@ -589,6 +677,15 @@ class PinWindow: NSWindow {
 }
 
 // ===== 截图主窗口（全屏定格层 + 工具栏） =====
+func captureToolName(_ symbol: String, fallback: String) -> String {
+    let names = ["rectangle": "矩形", "arrow.up.right": "箭头", "pencil.tip": "画笔",
+                 "highlighter": "荧光笔", "square.grid.3x3.fill": "马赛克", "textformat": "文字",
+                 "eraser": "橡皮擦", "arrow.uturn.backward": "撤销", "arrow.uturn.forward": "重做",
+                 "xmark": "取消", "pin": "钉住截图", "square.and.arrow.down": "保存",
+                 "doc.on.doc": "复制", "text.viewfinder": "识别文字", "globe": "翻译"]
+    return names[symbol] ?? fallback
+}
+
 class ShotWindow: NSWindow {
     let shot: ShotView
     let screenFrame: NSRect
@@ -596,12 +693,15 @@ class ShotWindow: NSWindow {
     var toolBtns: [Int: NSButton] = [:]
     let tagTool: [Int: Tool] = [1: .rect, 2: .arrow, 3: .pen, 4: .highlighter, 5: .mosaic, 6: .text, 7: .eraser]
     var colorList: [NSColor] = []
+    var colorButtons: [AnnotationColorSwatch] = []
+    var styleControls: AnnotationStyleControls?
     var pinWin: PinWindow?
     var resultPanel: NSView?
     var resultTextView: NSTextView?
     var resultText = ""
+    var translationPanel: ScreenshotTranslationPanel?
     override var canBecomeKey: Bool { true }
-    override func cancelOperation(_ s: Any?) { NSApp.terminate(nil) }
+    override func cancelOperation(_ s: Any?) { if !shot.cancelAnnotationEdit() { translationPanel?.stop(); NSApp.terminate(nil) } }
 
     init(screen: NSScreen, image: NSImage, selectOnly: Bool = false) {
         screenFrame = screen.frame
@@ -615,12 +715,17 @@ class ShotWindow: NSWindow {
         if !selectOnly {
             buildBars()
             shot.onSelChanged = { [weak self] in self?.layoutBars() }
+            shot.onStyleChanged = { [weak self] in self?.refreshStyle() }
+            shot.onEditStarted = { [weak self] in
+                if self?.translationPanel != nil { self?.closeResult() }
+            }
         }
         makeFirstResponder(shot)
     }
 
     func icon(_ sym: String, _ fb: String, _ act: Selector, _ tag: Int = 0, isTool: Bool = false) -> NSButton {
         let b = NSButton(); b.target = self; b.action = act; b.tag = tag
+        b.toolTip = captureToolName(sym, fallback: fb)
         if let im = NSImage(systemSymbolName: sym, accessibilityDescription: nil) { b.image = im; b.imagePosition = .imageOnly; b.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 15, weight: .regular) } else { b.title = fb }
         b.isBordered = false; b.bezelStyle = .regularSquare; b.contentTintColor = .darkGray
         b.translatesAutoresizingMaskIntoConstraints = false
@@ -654,13 +759,14 @@ class ShotWindow: NSWindow {
             sep(), icon("text.viewfinder", "字", #selector(doOCR)), icon("globe", "译", #selector(doTranslate)),
         ])
         colorList = [.systemRed, .systemOrange, .systemYellow, .systemGreen, .systemBlue, .systemPurple, .black, .white]
+        let colorNames = ["红色","橙色","黄色","绿色","蓝色","紫色","黑色","白色"]
         var items: [NSView] = colorList.enumerated().map { (i, c) in
-            let b = NSButton(); b.title = ""; b.bezelStyle = .circular; b.isBordered = true; b.bezelColor = c
-            b.target = self; b.action = #selector(pickColor(_:)); b.tag = i; b.translatesAutoresizingMaskIntoConstraints = false
-            b.widthAnchor.constraint(equalToConstant: 22).isActive = true; b.heightAnchor.constraint(equalToConstant: 22).isActive = true; return b
+            let b = AnnotationColorSwatch(color:c,name:colorNames[i],size:22)
+            b.target = self; b.action = #selector(pickColor(_:)); b.tag = i
+            b.selected = c.isEqual(shot.color); colorButtons.append(b); return b
         }
         items.append(sep())
-        for (i, n) in ["细", "中", "粗"].enumerated() { let b = NSButton(title: n, target: self, action: #selector(pickWidth(_:))); b.bezelStyle = .rounded; b.tag = i; b.translatesAutoresizingMaskIntoConstraints = false; items.append(b) }
+        let styles = AnnotationStyleControls(shot:shot); styleControls = styles; items.append(styles)
         subPill = pill(items)
         mainPill.isHidden = true; subPill.isHidden = true
         shot.addSubview(mainPill); shot.addSubview(subPill)
@@ -681,22 +787,55 @@ class ShotWindow: NSWindow {
         subPill.setFrameOrigin(NSPoint(x: max(8, min(sx, bw - subPill.frame.width - 8)), y: my + mainPill.frame.height + 6))
     }
     @objc func pickTool(_ b: NSButton) {
+        if translationPanel != nil { closeResult() }
+        shot.finishText(); shot.selectedAnnotation = nil
         let t = tagTool[b.tag] ?? .none; shot.tool = t
-        for (tag, btn) in toolBtns { btn.contentTintColor = (tag == b.tag) ? .systemBlue : .darkGray }
-        subPill.isHidden = !(t == .rect || t == .arrow || t == .pen || t == .highlighter || t == .mosaic || t == .text || (t == .eraser && shot.eraserMode == .partial))
-        layoutBars()
+        makeFirstResponder(shot)
+        refreshStyle()
+        shot.needsDisplay = true
     }
-    @objc func pickColor(_ b: NSButton) { if b.tag < colorList.count { shot.color = colorList[b.tag] } }
-    @objc func pickWidth(_ b: NSButton) { if shot.tool == .eraser && shot.eraserMode == .partial { shot.eraserWidth = [12.0, 24.0, 48.0][b.tag] } else if shot.tool == .mosaic { shot.mosaicWidth = [18.0, 32.0, 56.0][b.tag] } else { shot.width = [2.0, 4.0, 8.0][b.tag] } }
-    @objc func doUndo() { shot.undo() }
-    @objc func doRedo() { shot.redo() }
-    @objc func doCancel() { NSApp.terminate(nil) }
-    @objc func doCopy() { if let im = shot.result() { NSPasteboard.general.clearContents(); NSPasteboard.general.writeObjects([im]); saveToLibrary(im) }; NSApp.terminate(nil) }
+    func refreshStyle() {
+        let t = shot.tool
+        for (tag, btn) in toolBtns { btn.contentTintColor = tagTool[tag] == t ? .systemBlue : .darkGray }
+        for button in colorButtons { button.selected = button.swatchColor.isEqual(shot.color) }
+        subPill.isHidden = !(t == .rect || t == .arrow || t == .pen || t == .highlighter || t == .mosaic || t == .text || (t == .eraser && shot.eraserMode == .partial))
+        styleControls?.refresh(); layoutBars()
+    }
+    @objc func pickColor(_ b: NSButton) { if b.tag < colorList.count { shot.changeColor(colorList[b.tag]) } }
+    @objc func doUndo() { if translationPanel != nil { closeResult() }; shot.undo() }
+    @objc func doRedo() { if translationPanel != nil { closeResult() }; shot.redo() }
+    @objc func doCancel() { translationPanel?.stop(); NSApp.terminate(nil) }
+    @objc func doCopy() {
+        if let im = shot.result() {
+            NSPasteboard.general.clearContents(); NSPasteboard.general.writeObjects([im])
+            if let problem = saveToLibrary(im) {
+                orderOut(nil)
+                showSaveProblem("已复制，但没能存到「截图收集」", problem)
+            }
+        }
+        NSApp.terminate(nil)
+    }
     @objc func doSave() {
         guard let im = shot.result() else { NSApp.terminate(nil); return }
-        saveToLibrary(im)
+        // 截图画面是全屏的屏保层级，会挡住保存窗口；先把它收起来。
+        orderOut(nil)
+        NSApp.activate(ignoringOtherApps: true)
         let panel = NSSavePanel(); panel.nameFieldStringValue = "截图.png"; panel.allowedContentTypes = [.png]
-        if panel.runModal() == .OK, let url = panel.url, let t = im.tiffRepresentation, let bmp = NSBitmapImageRep(data: t), let png = bmp.representation(using: .png, properties: [:]) { try? png.write(to: url) }
+        panel.level = .modalPanel
+        if panel.runModal() == .OK, let url = panel.url {
+            do {
+                guard let png = pngData(im) else { throw NSError(domain: "AIShot", code: 1, userInfo: [NSLocalizedDescriptionKey: "无法生成图片"]) }
+                try png.write(to: url, options: .atomic)
+            } catch {
+                showSaveProblem("保存失败", error.localizedDescription + "\n请换个位置再保存。")
+                makeKeyAndOrderFront(nil)            // 回到截图画面，内容不丢，可以重试
+                return
+            }
+        } else {
+            makeKeyAndOrderFront(nil)                // 取消保存：回到截图画面继续编辑
+            return
+        }
+        if let problem = saveToLibrary(im) { showSaveProblem("已保存，但没能存到「截图收集」", problem) }
         NSApp.terminate(nil)
     }
     @objc func doPin() {
@@ -715,14 +854,40 @@ class ShotWindow: NSWindow {
         runOCR(im) { [weak self] text in self?.updateResult(text.isEmpty ? "（没识别到文字）" : text) }
     }
     @objc func doTranslate() {
+        if translationPanel != nil { return }
         guard let im = shot.result() else { return }
-        showResultPanel("⏳ 翻译中…")
-        runOCR(im) { [weak self] text in
-            if text.isEmpty { self?.updateResult("（没识别到文字）"); return }
-            DispatchQueue.global().async { let t = translate(text); DispatchQueue.main.async { self?.updateResult(t) } }
+        resultPanel?.removeFromSuperview(); resultPanel = nil
+        let selection = shot.sel
+        let panel = ScreenshotTranslationPanel(image: im, frame: translationFrame(), project: PROJ)
+        panel.onClose = { [weak self] in self?.closeResult() }
+        panel.onLocate = { [weak self] rects in
+            self?.shot.translationRects = rects.map { CGRect(x: selection.minX + $0.minX * selection.width,
+                y: selection.minY + $0.minY * selection.height, width: $0.width * selection.width, height: $0.height * selection.height) }
         }
+        translationPanel = panel; resultPanel = panel
+        shot.readingTranslation = true
+        mainPill.isHidden = true; subPill.isHidden = true
+        shot.addSubview(panel)
+        panel.start()
+    }
+    func translationFrame() -> CGRect {
+        let s = shot.sel, bounds = shot.bounds
+        let right = bounds.maxX - s.maxX - 20, left = s.minX - 20
+        if max(right, left) >= 340 {
+            let width = min(440, max(right, left)), height = min(440, bounds.height - 16)
+            let x = right >= left ? s.maxX + 12 : s.minX - width - 12
+            return CGRect(x: x, y: max(8, min(s.minY, bounds.height - height - 8)), width: width, height: height)
+        }
+        let below = bounds.maxY - s.maxY - 20, above = s.minY - 20
+        let width = min(560, max(320, s.width), bounds.width - 16)
+        let height = min(320, max(180, max(below, above)), bounds.height - 16)
+        let x = max(8, min(s.midX - width / 2, bounds.width - width - 8))
+        let y = below >= above ? s.maxY + 12 : s.minY - height - 12
+        return CGRect(x: x, y: max(8, min(y, bounds.height - height - 8)), width: width, height: height)
     }
     func showResultPanel(_ text: String) {
+        translationPanel?.stop(); translationPanel = nil
+        shot.readingTranslation = false
         resultPanel?.removeFromSuperview()
         mainPill.isHidden = true; subPill.isHidden = true       // 读结果时先收起工具栏
         let s = shot.sel
@@ -754,25 +919,35 @@ class ShotWindow: NSWindow {
     @objc func copyResult() {
         NSPasteboard.general.clearContents(); NSPasteboard.general.setString(resultText, forType: .string)
     }
-    @objc func closeResult() { resultPanel?.removeFromSuperview(); resultPanel = nil; layoutBars() }
+    @objc func closeResult() {
+        translationPanel?.stop(); translationPanel = nil
+        resultPanel?.removeFromSuperview(); resultPanel = nil; resultTextView = nil
+        shot.translationRects = []
+        shot.readingTranslation = false
+        makeFirstResponder(shot); layoutBars()
+    }
 }
 
 // ===== 长图标注编辑器（可滚动窗口 + 固定工具栏） =====
-class EditorWindow: NSWindow {
+class EditorWindow: NSWindow, NSWindowDelegate {
     var shot: ShotView
     var scrollView: NSScrollView!
     var toolBtns: [Int: NSButton] = [:]
     let tagTool: [Int: Tool] = [1: .rect, 2: .arrow, 3: .pen, 4: .highlighter, 5: .mosaic, 6: .text, 7: .eraser]
     let colorList: [NSColor] = [.systemRed, .systemOrange, .systemYellow, .systemGreen, .systemBlue, .systemPurple, .black, .white]
+    var colorButtons: [AnnotationColorSwatch] = []
     let savePath: String
     let origImage: NSImage                                 // 保留原始拼接图(裁剪是非破坏性的)
     var dupes: [(y: Int, off: Int)] = []                   // 可疑接缝列表(从 .dupes 读)
     var dupeChipLabel: NSTextField?                        // "⚠️ N 处可疑" 提示
     var dupeButtons: [NSButton] = []                       // "一键裁/清除标记/逐个review" 按钮
+    var styleControls: AnnotationStyleControls?
+    var saveButton: NSButton?
     override var canBecomeKey: Bool { true }
 
     func tbtn(_ sym: String, _ fb: String, _ act: Selector, _ tag: Int = 0, isTool: Bool = false) -> NSButton {
         let b = NSButton(); b.target = self; b.action = act; b.tag = tag
+        b.toolTip = captureToolName(sym, fallback: fb)
         if let im = NSImage(systemSymbolName: sym, accessibilityDescription: nil) { b.image = im; b.imagePosition = .imageOnly
             b.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 15, weight: .regular) } else { b.title = fb }
         b.isBordered = false; b.bezelStyle = .regularSquare; b.contentTintColor = .darkGray
@@ -790,14 +965,17 @@ class EditorWindow: NSWindow {
         shot.editor = true; shot.hasSel = true; shot.sel = NSRect(origin: .zero, size: isz)
         shot.color = .systemRed; shot.width = 4
         let vis = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1200, height: 800)
-        let barH: CGFloat = 46
-        let winW = min(isz.width + 4, vis.width * 0.72)
+        let barH: CGFloat = 82
+        let minWidth = min(640, vis.width)
+        let winW = min(max(isz.width + 4, minWidth), max(minWidth, vis.width * 0.72))
         let winH = min(isz.height + barH, vis.height * 0.92)
         let rect = NSRect(x: vis.midX - winW / 2, y: vis.midY - winH / 2, width: winW, height: winH)
         super.init(contentRect: rect, styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+        contentMinSize = NSSize(width: minWidth, height: min(240, vis.height))
         title = "长图标注 — 画框 / 打码 / 文字，完成后保存或复制"
         // 长图编辑器也允许叠在全屏 App 的空间上打开，不把用户踢回桌面
         collectionBehavior = [.fullScreenAuxiliary, .moveToActiveSpace]
+        delegate = self
         let content = NSView(frame: NSRect(origin: .zero, size: rect.size))
 
         scrollView = NSScrollView(frame: NSRect(x: 0, y: 0, width: winW, height: winH - barH))
@@ -831,13 +1009,14 @@ class EditorWindow: NSWindow {
             tbtn("textformat", "T", #selector(pickTool(_:)), 6, isTool: true),
             tbtn("eraser", "⌫", #selector(pickTool(_:)), 7, isTool: true),
         ]
+        let colorNames = ["红色","橙色","黄色","绿色","蓝色","紫色","黑色","白色"]
         for (i, c) in colorList.enumerated() {
-            let b = NSButton(); b.title = ""; b.bezelStyle = .circular; b.isBordered = true; b.bezelColor = c
-            b.target = self; b.action = #selector(pickColor(_:)); b.tag = i; b.translatesAutoresizingMaskIntoConstraints = false
-            b.widthAnchor.constraint(equalToConstant: 20).isActive = true; b.heightAnchor.constraint(equalToConstant: 20).isActive = true
-            items.append(b)
+            let b = AnnotationColorSwatch(color:c,name:colorNames[i],size:20)
+            b.target = self; b.action = #selector(pickColor(_:)); b.tag = i
+            b.selected = c.isEqual(shot.color); colorButtons.append(b); items.append(b)
         }
-        for (i, n) in ["细", "中", "粗"].enumerated() { let b = NSButton(title: n, target: self, action: #selector(pickWidth(_:))); b.bezelStyle = .rounded; b.tag = i; b.translatesAutoresizingMaskIntoConstraints = false; items.append(b) }
+        var secondary: [NSView] = []
+        let styles = AnnotationStyleControls(shot:shot); styleControls = styles; secondary.append(styles)
         items.append(tbtn("arrow.uturn.backward", "↶", #selector(doUndo)))
         items.append(tbtn("arrow.uturn.forward", "↷", #selector(doRedo)))
         // ===== 可疑接缝相关按钮（仅在 .dupes 非空时显示） =====
@@ -845,21 +1024,28 @@ class EditorWindow: NSWindow {
             let sep = NSBox(); sep.boxType = .separator; sep.translatesAutoresizingMaskIntoConstraints = false
             sep.widthAnchor.constraint(equalToConstant: 1).isActive = true
             sep.heightAnchor.constraint(equalToConstant: 20).isActive = true
-            items.append(sep)
+            secondary.append(sep)
             let chip = NSTextField(labelWithString: "⚠️ \(dupes.count) 处可能叠")
             chip.font = .boldSystemFont(ofSize: 12); chip.textColor = .systemOrange
-            items.append(chip); dupeChipLabel = chip
+            secondary.append(chip); dupeChipLabel = chip
             let trimAll = NSButton(title: "一键裁全部", target: self, action: #selector(doTrimAll))
             trimAll.bezelStyle = .rounded; trimAll.contentTintColor = .systemOrange
             let clearMark = NSButton(title: "清除标记", target: self, action: #selector(doClearMarks))
             clearMark.bezelStyle = .rounded
-            items.append(trimAll); items.append(clearMark)
+            secondary.append(trimAll); secondary.append(clearMark)
             dupeButtons = [trimAll, clearMark]
         }
         let saveB = NSButton(title: "✓ 保存", target: self, action: #selector(doSave)); saveB.bezelStyle = .rounded; saveB.keyEquivalent = "\r"
+        saveButton = saveB
         let copyB = NSButton(title: "复制", target: self, action: #selector(doCopy)); copyB.bezelStyle = .rounded
-        items.append(saveB); items.append(copyB)
-        let st = NSStackView(views: items); st.orientation = .horizontal; st.spacing = 6; st.alignment = .centerY
+        secondary.append(saveB); secondary.append(copyB)
+        let primaryRow = NSStackView(views: items)
+        let secondaryRow = NSStackView(views: secondary)
+        for row in [primaryRow, secondaryRow] {
+            row.orientation = .horizontal; row.spacing = 6; row.alignment = .centerY
+        }
+        let st = NSStackView(views: [primaryRow, secondaryRow])
+        st.orientation = .vertical; st.spacing = 4; st.alignment = .leading
         st.translatesAutoresizingMaskIntoConstraints = false
         let bar = NSView(frame: NSRect(x: 0, y: winH - barH, width: winW, height: barH))
         bar.wantsLayer = true; bar.layer?.backgroundColor = NSColor(white: 0.96, alpha: 1).cgColor
@@ -869,22 +1055,59 @@ class EditorWindow: NSWindow {
                                      st.centerYAnchor.constraint(equalTo: bar.centerYAnchor)])
         content.addSubview(bar)
         contentView = content
+        shot.onStyleChanged = { [weak self] in self?.refreshStyle() }
         makeFirstResponder(shot)
         DispatchQueue.main.async { [weak self] in self?.shot.scroll(NSPoint(x: 0, y: 0)) }   // 滚到顶部
     }
     required init?(coder: NSCoder) { fatalError() }
 
     @objc func pickTool(_ b: NSButton) {
+        shot.finishText(); shot.selectedAnnotation = nil
         shot.tool = tagTool[b.tag] ?? .none
-        for (tag, btn) in toolBtns { btn.contentTintColor = (tag == b.tag) ? .systemBlue : .darkGray }
+        makeFirstResponder(shot)
+        refreshStyle(); shot.needsDisplay = true
     }
-    @objc func pickColor(_ b: NSButton) { if b.tag < colorList.count { shot.color = colorList[b.tag] } }
-    @objc func pickWidth(_ b: NSButton) { if shot.tool == .eraser && shot.eraserMode == .partial { shot.eraserWidth = [12.0, 24.0, 48.0][b.tag] } else if shot.tool == .mosaic { shot.mosaicWidth = [18.0, 32.0, 56.0][b.tag] } else { shot.width = [2.0, 4.0, 8.0][b.tag] } }
+    func refreshStyle() {
+        for (tag, btn) in toolBtns { btn.contentTintColor = tagTool[tag] == shot.tool ? .systemBlue : .darkGray }
+        for button in colorButtons { button.selected = button.swatchColor.isEqual(shot.color) }
+        styleControls?.refresh(); saveButton?.keyEquivalent = shot.textEditor == nil ? "\r" : ""
+    }
+    @objc func pickColor(_ b: NSButton) { if b.tag < colorList.count { shot.changeColor(colorList[b.tag]) } }
     @objc func doUndo() { shot.undo() }
     @objc func doRedo() { shot.redo() }
+    func writeResult() throws {
+        guard let im = shot.result(), let t = im.tiffRepresentation, let bmp = NSBitmapImageRep(data: t),
+              let png = bmp.representation(using: .png, properties: [:]) else {
+            throw NSError(domain: "AIShot", code: 1, userInfo: [NSLocalizedDescriptionKey: "无法生成图片，请检查选区后重试。"])
+        }
+        try png.write(to: URL(fileURLWithPath: savePath), options: .atomic)
+    }
+    // 关窗口（左上角红点或 Esc）：有标注先确认；关掉后结束程序，不在后台留着占内存。
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        shot.finishText()
+        if shot.anns.isEmpty { return true }
+        let alert = NSAlert()
+        alert.messageText = "放弃未保存的标注？"
+        alert.informativeText = "关闭后，这次画的标注不会保存；拼好的长图仍在「截图收集」里。"
+        alert.addButton(withTitle: "继续编辑")
+        alert.addButton(withTitle: "放弃并关闭")
+        return alert.runModal() == .alertSecondButtonReturn
+    }
+    func windowWillClose(_ notification: Notification) {
+        #if !SHOT_CORE_TEST
+        NSApp.terminate(nil)
+        #endif
+    }
     @objc func doSave() {
-        if let im = shot.result(), let t = im.tiffRepresentation, let bmp = NSBitmapImageRep(data: t),
-           let png = bmp.representation(using: .png, properties: [:]) { try? png.write(to: URL(fileURLWithPath: savePath)) }
+        do { try writeResult() }
+        catch {
+            let alert = NSAlert()
+            alert.messageText = "保存失败，编辑内容已保留"
+            alert.informativeText = error.localizedDescription
+            alert.addButton(withTitle: "确定")
+            alert.beginSheetModal(for: self)
+            return
+        }
         // 顺手把 .dupes 临时文件清理掉
         try? FileManager.default.removeItem(atPath: savePath + ".dupes")
         NSApp.terminate(nil)
@@ -898,6 +1121,7 @@ class EditorWindow: NSWindow {
     // 把所有标记位置的重复段从图里裁掉，重建 ShotView
     @objc func doTrimAll() {
         if dupes.isEmpty { return }
+        shot.finishText()
         guard let cg = origImage.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
         let isz = origImage.size
         let imgW = cg.width, imgH = cg.height
@@ -941,9 +1165,13 @@ class EditorWindow: NSWindow {
         let newShot = ShotView(frame: NSRect(origin: .zero, size: newImg.size), image: newImg)
         newShot.editor = true; newShot.hasSel = true; newShot.sel = NSRect(origin: .zero, size: newImg.size)
         newShot.color = shot.color; newShot.width = shot.width; newShot.tool = shot.tool
+        newShot.textFontSize = shot.textFontSize; newShot.textBold = shot.textBold
         newShot.anns = shot.anns                              // 保留已有标注(虽然 y 坐标可能错位，但保险起见)
         scrollView.documentView = newShot
         shot = newShot
+        styleControls?.shot = shot
+        shot.onStyleChanged = { [weak self] in self?.refreshStyle() }
+        makeFirstResponder(shot); refreshStyle()
         // 清掉 dupes 标记
         dupes = []
         for b in dupeButtons { b.isHidden = true }
@@ -995,7 +1223,16 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         if let i = args.firstIndex(of: "--shot"), i+1 < args.count { path = args[i+1] }
         guard let pth = path, FileManager.default.fileExists(atPath: pth), let img = NSImage(contentsOfFile: pth) else { NSApp.terminate(nil); return }
         let m = NSEvent.mouseLocation
-        let scr = NSScreen.screens.first(where: { NSMouseInRect(m, $0.frame, false) }) ?? NSScreen.main ?? NSScreen.screens[0]
+        var scr = NSScreen.screens.first(where: { NSMouseInRect(m, $0.frame, false) }) ?? NSScreen.main ?? NSScreen.screens[0]
+        // Hammerspoon 传来被截的那块屏幕（左上角为原点的坐标）；按它选屏，避免鼠标已移到别的屏幕时画面错位。
+        if let i = args.firstIndex(of: "--screen"), i+1 < args.count, let primary = NSScreen.screens.first {
+            let v = args[i+1].split(separator: ",").compactMap { Double($0) }
+            if v.count == 4 {
+                let target = NSRect(x: v[0], y: primary.frame.maxY - v[1] - v[3], width: v[2], height: v[3])
+                if let match = NSScreen.screens.first(where: { abs($0.frame.minX - target.minX) < 2 && abs($0.frame.minY - target.minY) < 2
+                    && abs($0.frame.width - target.width) < 2 && abs($0.frame.height - target.height) < 2 }) { scr = match }
+            }
+        }
         let w = ShotWindow(screen: scr, image: img, selectOnly: args.contains("--selectonly"))
         // ⌥A 检测取景：Hammerspoon 已用精准检测选好区域，这里直接预选中那块，跳过框选、直达标注/提字/翻译/钉图
         if let i = args.firstIndex(of: "--presel"), i+1 < args.count {
@@ -1003,6 +1240,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             if p.count == 4 { w.shot.sel = CGRect(x: p[0], y: p[1], width: p[2], height: p[3]); w.shot.hasSel = true; w.shot.onSelChanged?() }
         }
         w.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true); self.win = w
+        #if SHOT_ENTRY_TEST
+        ShotEntrySmoke.run(w)
+        #endif
     }
 }
 
@@ -1019,16 +1259,45 @@ if CommandLine.arguments.contains("--copy") {
 // 移到废纸篓模式（不弹界面，供截图收集架删除用）
 if CommandLine.arguments.contains("--trash") {
     let fm = FileManager.default
+    // 只允许删除「截图收集」「录屏收集」里的文件，避免被别的程序借用来删任意文件。
+    let allowed = ["Pictures/截图收集", "Movies/录屏收集"].map {
+        URL(fileURLWithPath: (NSHomeDirectory() as NSString).appendingPathComponent($0)).resolvingSymlinksInPath().path }
     for p in CommandLine.arguments.dropFirst() where p != "--trash" {
-        if fm.fileExists(atPath: p) { try? fm.trashItem(at: URL(fileURLWithPath: p), resultingItemURL: nil) }
+        let url = URL(fileURLWithPath: p)
+        let parent = url.deletingLastPathComponent().resolvingSymlinksInPath().path
+        guard allowed.contains(parent), fm.fileExists(atPath: p) else { continue }
+        try? fm.trashItem(at: url, resultingItemURL: nil)
+    }
+    exit(0)
+}
+
+// OCR 命令行模式：供 Hammerspoon 的实时选区翻译循环复用 Vision 识别能力。
+if CommandLine.arguments.contains("--ocr-json") {
+    if let i = CommandLine.arguments.firstIndex(of: "--ocr-json"), i + 1 < CommandLine.arguments.count,
+       let img = NSImage(contentsOfFile: CommandLine.arguments[i + 1]) {
+        print(ocrJSON(img))
+    } else {
+        print("[]")
+    }
+    exit(0)
+}
+
+if CommandLine.arguments.contains("--ocr") {
+    if let i = CommandLine.arguments.firstIndex(of: "--ocr"), i + 1 < CommandLine.arguments.count,
+       let img = NSImage(contentsOfFile: CommandLine.arguments[i + 1]) {
+        print(ocrText(img))
     }
     exit(0)
 }
 
 let app = NSApplication.shared
+#if SHOT_CORE_TEST
+ShotCoreTests.run()
+#else
 let delegate = AppDelegate()
 app.delegate = delegate
 // .accessory(辅助应用)：仍可激活、窗口仍可接键盘，但不进 Dock/⌘Tab，
 // 更关键的是激活时 macOS 不会把用户切出全屏 App 的空间(.regular 会——"全屏里截图跳回桌面"的根因)
 app.setActivationPolicy(.accessory)
 app.run()
+#endif

@@ -4,6 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>截图·录屏 收集</title>
+<link rel="icon" href="/product-logo.svg" type="image/svg+xml">
 <style>
   :root { --bg:#1c1c1e; --card:#2c2c2e; --line:#3a3a3c; --txt:#fff; --sub:#9b9b9f; --accent:#0a84ff; --red:#ff453a; }
   * { box-sizing:border-box; }
@@ -11,6 +12,8 @@
   .top { position:sticky; top:0; background:var(--bg); padding:12px 12px 8px; border-bottom:1px solid var(--line); z-index:5; }
   .title { font-size:15px; font-weight:700; margin-bottom:8px; display:flex; justify-content:space-between; align-items:center; }
   .title small { color:var(--sub); font-weight:400; }
+  .title-label { display:flex; align-items:center; min-width:0; gap:6px; }
+  .title-label img { display:block; width:19px; height:19px; flex:0 0 19px; filter:brightness(0) invert(.94); }
   .sort { font-size:11px; font-weight:600; color:var(--accent); background:var(--card); border:1px solid var(--line); padding:3px 9px; border-radius:6px; cursor:pointer; }
   .btns { display:flex; gap:8px; }
   button { flex:1; border:0; border-radius:8px; padding:8px 0; font-size:12px; font-weight:600; cursor:pointer; }
@@ -39,7 +42,7 @@
 </head>
 <body>
   <div class="top">
-    <div class="title"><span>📸 截图·录屏 收集 <small id="cnt"></small></span><span class="sort" id="sortbtn" onclick="toggleSort()">新→旧 ⇅</span></div>
+    <div class="title"><span class="title-label"><img src="/product-logo.svg" alt=""><span>截图·录屏 收集 <small id="cnt"></small></span></span><span class="sort" id="sortbtn" onclick="toggleSort()">新→旧 ⇅</span></div>
     <div class="btns">
       <button class="clr-all" onclick="clearAll()">🗑 全部清除</button>
       <button class="clr-sel" id="clrsel" onclick="clearSelected()">清除选中</button>
@@ -80,10 +83,10 @@ function render(){
   const ord = new Map(asc.map((s,i)=>[s.name, i+1]));          // #1=最先，越大越晚
   const list = sortNewest ? [...asc].reverse() : asc;
   g.innerHTML = list.map(s=>{
-    const nm = s.name.replace(/'/g, "\\'");
+    const nm = escapeHTML(s.name);
     if(s.kind === "video"){
       return `
-    <div class="item video ${sel.has(s.name)?'sel':''}" onclick="toggle('${nm}')">
+    <div class="item video ${sel.has(s.name)?'sel':''}" data-act="toggle" data-name="${nm}">
       <div class="chk">${sel.has(s.name)?'✓':''}</div>
       <div class="ord">#${ord.get(s.name)}</div>
       <div class="time">${fmtTime(s.ts)}</div>
@@ -91,39 +94,53 @@ function render(){
       <div class="play">▶</div>
       <div class="dur">🎬 ${s.dur ? fmtDur(s.dur) : "录屏"}</div>
       <div class="acts">
-        <span onclick="event.stopPropagation();openInApp('${nm}')">播放</span>
-        <span onclick="event.stopPropagation();reveal('${nm}')">访达</span>
+        <span data-act="play" data-name="${nm}">播放</span>
+        <span data-act="reveal" data-name="${nm}">访达</span>
       </div>
     </div>`;
     }
     if(s.kind === "gif"){
       return `
-    <div class="item ${sel.has(s.name)?'sel':''}" onclick="toggle('${nm}')">
+    <div class="item ${sel.has(s.name)?'sel':''}" data-act="toggle" data-name="${nm}">
       <div class="chk">${sel.has(s.name)?'✓':''}</div>
       <div class="ord">#${ord.get(s.name)}</div>
       <div class="time">${fmtTime(s.ts)}</div>
       <img src="/shot?name=${encodeURIComponent(s.name)}" loading="lazy">
       <div class="dur">🎞 GIF</div>
       <div class="acts">
-        <span onclick="event.stopPropagation();openShot('${nm}')">打开</span>
-        <span onclick="event.stopPropagation();reveal('${nm}')">访达</span>
+        <span data-act="open" data-name="${nm}">打开</span>
+        <span data-act="reveal" data-name="${nm}">访达</span>
       </div>
     </div>`;
     }
     return `
-    <div class="item ${sel.has(s.name)?'sel':''}" onclick="toggle('${nm}')">
+    <div class="item ${sel.has(s.name)?'sel':''}" data-act="toggle" data-name="${nm}">
       <div class="chk">${sel.has(s.name)?'✓':''}</div>
       <div class="ord">#${ord.get(s.name)}</div>
       <div class="time">${fmtTime(s.ts)}</div>
       <img src="/shot?name=${encodeURIComponent(s.name)}" loading="lazy">
       <div class="acts">
-        <span onclick="event.stopPropagation();copyShot('${nm}', this)">复制</span>
-        <span onclick="event.stopPropagation();openShot('${nm}')">打开</span>
+        <span data-act="copy" data-name="${nm}">复制</span>
+        <span data-act="open" data-name="${nm}">打开</span>
       </div>
     </div>`;
   }).join("");
   updateBtn();
 }
+function escapeHTML(value){
+  return String(value??"").replace(/[&<>"']/g, ch=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[ch]);
+}
+document.getElementById("grid").addEventListener("click", event=>{
+  const target = event.target.closest("[data-act]");
+  if(!target) return;
+  const name = target.dataset.name, act = target.dataset.act;
+  if(act !== "toggle") event.stopPropagation();
+  if(act === "toggle") toggle(name);
+  else if(act === "play") openInApp(name);
+  else if(act === "reveal") reveal(name);
+  else if(act === "open") openShot(name);
+  else if(act === "copy") copyShot(name, target);
+});
 function toggle(name){ if(sel.has(name)) sel.delete(name); else sel.add(name); render(); }
 function updateBtn(){
   const b = document.getElementById("clrsel");
@@ -133,18 +150,19 @@ function updateBtn(){
 function fmtDur(s){ const m=Math.floor(s/60), x=s%60; return m+":"+String(x).padStart(2,"0"); }
 function openShot(name){ window.open("/shot?name="+encodeURIComponent(name), "_blank"); }
 async function copyShot(name, el){
-  await fetch("/api/shots/copy",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({name})});
-  if(el){ const t=el.textContent; el.textContent="已复制✓"; setTimeout(()=>{el.textContent=t;},1200); }
+  let ok = false;
+  try{ ok = (await fetch("/api/shots/copy",{method:"POST",headers:{"Content-Type":"application/json","X-AIToolkit":"1"},body:JSON.stringify({name})})).ok; }catch(_error){}
+  if(el){ const t=el.textContent; el.textContent=ok?"已复制✓":"复制失败"; setTimeout(()=>{el.textContent=t;},1200); }
 }
 async function openInApp(name){    // 录屏→用 QuickTime 等默认程序打开播放
-  await fetch("/api/shots/open",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({name})});
+  await fetch("/api/shots/open",{method:"POST",headers:{"Content-Type":"application/json","X-AIToolkit":"1"},body:JSON.stringify({name})});
 }
 async function reveal(name){       // 在访达里高亮
-  await fetch("/api/shots/reveal",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({name})});
+  await fetch("/api/shots/reveal",{method:"POST",headers:{"Content-Type":"application/json","X-AIToolkit":"1"},body:JSON.stringify({name})});
 }
 async function del(names){
   if(names.length===0) return;
-  await fetch("/api/shots/delete",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({names})});
+  await fetch("/api/shots/delete",{method:"POST",headers:{"Content-Type":"application/json","X-AIToolkit":"1"},body:JSON.stringify({names})});
   load();
 }
 function clearAll(){ if(shots.length && confirm("把全部 "+shots.length+" 项(截图/录屏/GIF)移到废纸篓？")) del(shots.map(s=>s.name)); }

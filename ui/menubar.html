@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{color-scheme:dark;--line:rgba(255,255,255,.09);--text:#f4f6f8;--muted:#b4bec8;--accent:#83c6ff}
+*{box-sizing:border-box}html,body{margin:0;height:100%;letter-spacing:0;background:transparent;overflow:hidden}body{font:13px -apple-system,'PingFang SC',sans-serif;color:var(--text)}
+.panel{position:relative;height:100%;border:1px solid rgba(225,237,250,.23);border-radius:22px;overflow:hidden;background:linear-gradient(135deg,rgba(56,61,65,.97),rgba(46,50,54,.97) 52%,rgba(40,44,48,.97));box-shadow:inset 0 1px 0 rgba(255,255,255,.15),inset 0 -1px 0 rgba(0,0,0,.16)}
+.panel::after{content:'';position:absolute;inset:0;border-radius:inherit;pointer-events:none;box-shadow:inset 1px 0 0 rgba(255,255,255,.04),inset -1px 0 0 rgba(255,255,255,.04)}
+.panel{display:flex;flex-direction:column}.content{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:rgba(255,255,255,.24) transparent}.content::-webkit-scrollbar{width:5px}.content::-webkit-scrollbar-thumb{background:rgba(255,255,255,.24);border-radius:4px}
+[hidden]{display:none!important}
+button{font:inherit;color:inherit;border:0;background:transparent;cursor:pointer;border-radius:10px;transition:background-color .12s ease,box-shadow .12s ease}button:hover:not(:disabled){background:rgba(235,245,255,.09);box-shadow:inset 0 1px 0 rgba(255,255,255,.07)}button:active:not(:disabled){background:rgba(235,245,255,.14)}button:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}button:disabled{opacity:.4;cursor:default}
+header{display:flex;align-items:center;gap:8px;padding:12px 14px 10px}h1{font-size:14px;margin:0;font-weight:650;flex:1}.health{font-size:11px;color:#62d7ae;display:flex;align-items:center;gap:6px}.dot{width:6px;height:6px;border-radius:50%;background:currentColor}
+section{padding:8px 14px;border-top:1px solid var(--line)}.heading{display:flex;align-items:center;gap:8px;margin-bottom:6px}.heading strong{font-size:12px;flex:1}.action{font-size:12px;color:var(--accent);padding:3px 4px}.muted{color:var(--muted)}.value{font-variant-numeric:tabular-nums;font-size:12px}.disk-label{display:flex;gap:8px;align-items:center;margin-bottom:6px}.disk-label .value{flex:1;text-align:right}
+progress{display:block;width:100%;height:5px;appearance:none;border:0;border-radius:3px;overflow:hidden}progress::-webkit-progress-bar{background:rgba(255,255,255,.12)}progress::-webkit-progress-value{background:linear-gradient(90deg,#8eb6cb,#c5dfea);border-radius:3px}
+.memory-bar{margin-bottom:9px}.memory-bar::-webkit-progress-value{background:linear-gradient(90deg,#4fb894,#7fe0bd)}.memory-bar[data-high=true]::-webkit-progress-value{background:linear-gradient(90deg,#d99a45,#eebd72)}
+.memory{color:#62d7ae;font-variant-numeric:tabular-nums}.apps{min-height:110px}.app{height:22px;display:flex;align-items:center;gap:8px}.app img,.app .fallback{width:18px;height:18px;object-fit:contain;flex:0 0 18px}.fallback{border-radius:4px;background:#4a515b;text-align:center;font-size:10px;line-height:18px}.app-name{flex:1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}.app .value{color:var(--muted)}.empty{padding:12px 0;color:var(--muted);font-size:12px}
+.app{margin:0 -5px;padding:0 5px;border-radius:6px}.app:hover,.app:focus-within{background:rgba(235,245,255,.09)}.app-tail{display:grid;align-items:center;justify-items:end;width:70px;flex:0 0 70px;height:22px}.app-tail>.value,.app-actions{grid-area:1/1}.app-actions{display:flex;align-items:center;gap:3px;visibility:hidden;pointer-events:none}.app:hover .app-actions,.app:focus-within .app-actions{visibility:visible;pointer-events:auto}.app:hover .app-tail>.value,.app:focus-within .app-tail>.value{visibility:hidden}.app-actions button{height:22px;padding:0 4px;border-radius:5px;color:var(--accent);font-size:12px}.app-actions .app-info{width:22px;padding:0;font-size:17px}.app:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.app-icon{display:flex;width:18px;height:18px;flex:0 0 18px}.app-icon .fallback{display:block}
+header .product-icon{display:block;width:17px;height:17px;flex:0 0 17px;filter:brightness(0) invert(.94)}
+.tools{padding:8px 8px 6px}.tools .heading{padding:0 6px;margin-bottom:4px}.tool{display:flex;align-items:center;gap:8px;width:100%;height:28px;padding:0 6px;text-align:left}.tool-icon{width:20px;text-align:center;font-size:15px;flex:0 0 20px}.tool-name{flex:1;min-width:0}.shortcut{color:var(--muted);font-size:11px;white-space:nowrap}.tool:disabled .tool-name{color:var(--muted)}
+footer{display:flex;flex:none;gap:4px;padding:6px 10px;border-top:1px solid var(--line);align-items:center;background:rgba(0,0,0,.08)}.settings{width:28px;height:28px;font-size:18px}#model{flex:1;min-width:0;color:var(--muted);font-size:11px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}.dashboard{font-size:12px;padding:6px 8px;background:rgba(218,236,255,.08);border:1px solid rgba(222,239,255,.18);box-shadow:inset 0 1px 0 rgba(255,255,255,.08)}
+.external-list{max-height:82px;overflow:auto;overscroll-behavior:contain;margin:5px -4px 0;scrollbar-width:thin}
+.external-row{display:flex;align-items:center;gap:6px;min-width:0;height:26px}
+.volume-name{display:flex;align-items:center;gap:6px;min-width:0;flex:1;text-align:left;height:26px;padding:0 4px;border-radius:5px}
+.volume-name span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.volume-icon{width:14px;height:14px;flex:0 0 14px;fill:none;stroke:currentColor;stroke-width:1.65;stroke-linejoin:round;stroke-linecap:round;color:var(--accent)}
+.volume-eject{width:26px;height:26px;flex:0 0 26px;border-radius:5px;display:grid;place-items:center}
+.volume-capacity{color:var(--muted);font-size:11px;white-space:nowrap;font-variant-numeric:tabular-nums}
+.has-volumes .tool{height:26px}.has-volumes .apps{min-height:105px}.has-volumes .app{height:21px}
+.volume-feedback{margin:4px 0 0;line-height:1.4;font-size:11px;color:var(--muted);overflow-wrap:anywhere}.volume-feedback[data-ok=true]{color:#62d7ae}
+.volume-review{width:min(272px,calc(100% - 24px));max-height:calc(100% - 24px);padding:14px;border:1px solid #616970;border-radius:8px;background:#2b3035;color:var(--text);overflow:auto}
+.volume-review::backdrop{background:#11171bb3}.volume-review h2{margin:0;font-size:14px;overflow-wrap:anywhere}.volume-review p,.volume-review ul{font-size:12px;color:var(--muted);line-height:1.5;overflow-wrap:anywhere}.volume-review ul{padding-left:18px}.volume-review-actions{display:flex;justify-content:flex-end;gap:6px}.volume-review-actions button{padding:6px 9px;border-radius:6px;border:1px solid var(--line)}.volume-review-actions .confirm{color:var(--accent);background:#384758}
+@media(prefers-reduced-transparency:reduce){.panel{background:#292e33}}
+@media(prefers-reduced-motion:reduce){button{transition:none}}
+</style></head><body>
+<div class="panel"><div class="content">
+<header><!-- product-icon --><h1>嗷嗷小盒</h1><span class="health" id="health"><span class="dot"></span><span id="health-text">检测中</span></span></header>
+<section><div class="heading"><strong>磁盘空间</strong><button class="action" data-action="storage">管理空间</button></div><div class="disk-label"><span class="muted">可用</span><span class="value" id="disk">读取中…</span></div><progress id="disk-bar" value="0" max="100" aria-label="磁盘已使用比例"></progress><div class="external-list" id="external-volumes" aria-label="外接磁盘" hidden></div><p class="volume-feedback" id="volume-feedback" role="status" hidden></p></section>
+<section><div class="heading"><strong title="系统总已用内存，不含空闲页和可回收缓存">内存用量 <span class="memory" id="memory"></span></strong><button class="action" data-action="activity">活动监视器</button></div><div class="disk-label" id="memory-row"><span class="muted">已用</span><span class="value" id="memory-used">读取中…</span></div><progress id="memory-bar" class="memory-bar" value="0" max="100" aria-label="内存已使用比例"></progress><div class="apps" id="apps"><div class="empty">正在读取应用用量…</div></div></section>
+<section class="tools"><div class="heading"><strong class="muted">快捷工具</strong></div><div id="tools"></div><button class="tool" data-action="dictionary"><span class="tool-icon">▤</span><span class="tool-name">语音词典</span></button><button class="tool" data-action="tray"><span class="tool-icon">▧</span><span class="tool-name">截图与录屏历史</span><span class="shortcut">⌥ G</span></button></section>
+</div>
+<footer><button class="settings" data-action="dashboard" title="设置与快捷键" aria-label="设置与快捷键">⚙</button><span id="model"></span><button class="action" data-action="reload" title="重新加载工具集" aria-label="重新加载工具集">⟳</button><button id="update" class="action" data-action="checkUpdate" title="检查更新" aria-label="检查更新">↻</button><button class="action" data-action="macManager">Mac 管理</button><button class="dashboard" data-action="dashboard">控制面板</button></footer>
+</div>
+<dialog class="volume-review" id="volume-review" aria-labelledby="volume-title"><h2 id="volume-title"></h2><p>同一设备上的卷会一起弹出：</p><ul id="volume-review-list"></ul><label><input type="checkbox" id="volume-close-files"> 弹出前关闭盘内文件和文件夹</label><div class="volume-review-actions"><button id="volume-cancel" autofocus>取消</button><button class="confirm" id="volume-confirm">弹出设备</button></div></dialog>
+<script>
+function send(action,id){var message={action:action};if(id)message.id=id;webkit.messageHandlers.aiToolkitMenu.postMessage(message);}
+document.addEventListener('click',function(e){var b=e.target.closest('button[data-action]');if(b&&!b.disabled)send(b.dataset.action,b.dataset.actionId||b.dataset.appId);});
+function hotkey(value){var special={rightoption:'右 ⌥',rightalt:'右 ⌥',rightcmd:'右 ⌘',rightcommand:'右 ⌘',leftoption:'左 ⌥',leftcmd:'左 ⌘',rightctrl:'右 ⌃',rightshift:'右 ⇧',fn:'Fn'};if(special[value])return special[value];return String(value||'未设置').split('+').map(function(k){return {alt:'⌥',option:'⌥',cmd:'⌘',command:'⌘',ctrl:'⌃',control:'⌃',shift:'⇧'}[k]||k.toUpperCase();}).join(' ');}
+function renderConfig(data){
+  var list=document.getElementById('tools');list.replaceChildren();
+  data.tools.forEach(function(t){var b=document.createElement('button');b.className='tool';b.dataset.action='tool:'+t.id;b.disabled=!t.enabled;b.title=t.enabled?t.name:'已在设置中停用';var icon=document.createElement('span');icon.className='tool-icon';icon.textContent=t.icon;var name=document.createElement('span');name.className='tool-name';name.textContent=t.name;var key=document.createElement('span');key.className='shortcut';key.textContent=hotkey(t.hotkey);b.append(icon,name,key);list.appendChild(b);});
+  document.getElementById('model').textContent=data.model||'未设置模型';var update=document.getElementById('update');update.dataset.action=data.update?'update':'checkUpdate';update.textContent=data.update?'更新':'↻';update.title=data.update?'安装可用更新':'检查更新';
+}
+function size(bytes){var gb=bytes/1073741824;return gb>=1?gb.toFixed(gb>=100?0:1)+' GB':Math.round(bytes/1048576)+' MB';}
+function volumeIcon(eject){
+  var ns='http://www.w3.org/2000/svg', icon=document.createElementNS(ns,'svg'), path=document.createElementNS(ns,'path');
+  icon.setAttribute('class','volume-icon');icon.setAttribute('viewBox','0 0 24 24');icon.setAttribute('aria-hidden','true');
+  path.setAttribute('d',eject?'m4 15 8-10 8 10H4Zm0 4h16':'M5 6h14l3 8v4H2v-4l3-8ZM2 14h20m-6 2h2');
+  icon.appendChild(path);return icon;
+}
+function renderVolumes(data){
+  var list=document.getElementById('external-volumes'), rows=Array.isArray(data.rows)?data.rows:[];
+  list.replaceChildren(...rows.map(function(volume){
+    var row=document.createElement('div');row.className='external-row';
+    var open=document.createElement('button');open.className='volume-name';open.dataset.action='volumeOpen';open.dataset.actionId=volume.id;
+    open.title='在访达中打开 '+volume.name;open.setAttribute('aria-label',open.title);
+    var name=document.createElement('span');name.textContent=volume.name;open.append(volumeIcon(false),name);
+    var capacity=document.createElement('span');capacity.className='volume-capacity';
+    if(typeof volume.free==='number'){
+      capacity.textContent=size(volume.free)+' 可用';
+      if(typeof volume.total==='number')capacity.title='可用 '+size(volume.free)+' / '+size(volume.total);
+    }
+    var eject=document.createElement('button');eject.className='volume-eject';eject.dataset.action='volumeReview';eject.dataset.actionId=volume.id;
+    eject.title='弹出 '+volume.name;eject.setAttribute('aria-label',eject.title);eject.appendChild(volumeIcon(true));
+    row.append(open,capacity,eject);return row;
+  }));
+  list.hidden=!rows.length;
+  document.querySelector('.panel').classList.toggle('has-volumes',rows.length>0);
+  setVolumeBusy(data);
+}
+function volumeFeedback(data){
+  var status=document.getElementById('volume-feedback');status.textContent=data.text||'';status.hidden=!data.text;status.dataset.ok=data.ok===true;
+}
+function setVolumeBusy(data){
+  document.querySelectorAll('#external-volumes button').forEach(function(b){b.disabled=!!data.busy;});
+  if(data.busy)volumeFeedback({text:'正在弹出…'});
+}
+var volumeDialog=document.getElementById('volume-review'), volumeToken=null;
+function showVolumeReview(data){
+  volumeToken=data.token;document.getElementById('volume-title').textContent='弹出 '+data.name+'？';
+  document.getElementById('volume-close-files').checked=data.closeFiles===true;
+  document.getElementById('volume-review-list').replaceChildren(...data.labels.map(function(label){
+    var li=document.createElement('li');li.textContent=label;return li;
+  }));
+  if(!volumeDialog.open)volumeDialog.showModal();
+}
+function closeVolumeReview(){if(volumeDialog.open)volumeDialog.close();}
+document.getElementById('volume-cancel').onclick=closeVolumeReview;
+document.getElementById('volume-confirm').onclick=function(){
+  var token=volumeToken;volumeToken=null;closeVolumeReview();if(token)webkit.messageHandlers.aiToolkitMenu.postMessage({action:'volumeConfirm',id:token,closeFiles:document.getElementById('volume-close-files').checked});
+};
+volumeDialog.addEventListener('close',function(){
+  var token=volumeToken;volumeToken=null;if(token)send('volumeCancel',token);
+});
+function setText(node,value){if(node.textContent!==value)node.textContent=value;}
+var pendingApps=null;
+function renderApps(entries){
+  var apps=document.getElementById('apps');
+  // Keep the hovered/focused target in place until the pointer and keyboard focus leave the list.
+  if(apps.matches(':hover')||apps.contains(document.activeElement)){pendingApps=entries;return;}
+  pendingApps=null;
+  var rows=new Map(Array.from(apps.querySelectorAll('.app')).map(function(row){return [row.dataset.appId,row];}));
+  var keep=new Set();
+  entries.forEach(function(app,index){
+    var id=app.id||app.path||app.bundle||app.name;var row=rows.get(id);
+    if(!row){
+      row=document.createElement('div');row.className='app';row.dataset.appId=id;row.tabIndex=0;
+      row.innerHTML='<span class="app-icon"></span><span class="app-name"></span><span class="app-tail"><span class="value"></span><span class="app-actions"><button class="app-quit" data-action="quitApp">关闭</button><button class="app-info" data-action="activity" aria-label="活动监视器">ⓘ</button></span></span>';
+    }
+    var holder=row.querySelector('.app-icon');
+    if(holder.dataset.icon!==(app.icon||'' )||!holder.firstChild){
+      var icon=document.createElement(app.icon?'img':'span');
+      if(app.icon){icon.src=app.icon;icon.alt='';}else{icon.className='fallback';icon.textContent=app.name.slice(0,1);}
+      holder.replaceChildren(icon);holder.dataset.icon=app.icon||'';
+    }
+    var amount=size(app.bytes);
+    setText(row.querySelector('.app-name'),app.name);
+    setText(row.querySelector('.value'),amount);
+    var quit=row.querySelector('.app-quit'), quitLabel='关闭 '+app.name;
+    var quitTitle=app.canQuit?'正常退出 '+app.name:'此程序不支持从这里关闭';
+    if(quit.dataset.appId!==id)quit.dataset.appId=id;
+    if(quit.disabled!==!app.canQuit)quit.disabled=!app.canQuit;
+    if(quit.getAttribute('aria-label')!==quitLabel)quit.setAttribute('aria-label',quitLabel);
+    if(quit.title!==quitTitle)quit.title=quitTitle;
+    var info=row.querySelector('.app-info'), infoTitle=app.name+' · '+amount+' 主进程物理内存（不含辅助进程）\n打开活动监视器';
+    if(info.title!==infoTitle){info.title=infoTitle;info.setAttribute('aria-label',infoTitle);}
+    keep.add(row);
+    var current=apps.children[index];if(current!==row)apps.insertBefore(row,current||null);
+  });
+  if(!entries.length){
+    var empty=apps.querySelector('.empty')||document.createElement('div');
+    empty.className='empty';setText(empty,'暂无应用用量');
+    if(empty.parentNode!==apps)apps.appendChild(empty);
+    keep.add(empty);
+  }
+  Array.from(apps.children).forEach(function(row){if(!keep.has(row))row.remove();});
+}
+function flushApps(){if(pendingApps!==null)renderApps(pendingApps);}
+document.getElementById('apps').addEventListener('mouseleave',flushApps);
+document.getElementById('apps').addEventListener('focusout',function(){setTimeout(flushApps,0);});
+function renderStatus(data){
+  var disk=data.disk,memory=data.memory,health=document.getElementById('health');
+  setText(document.getElementById('disk'),disk?size(disk.free)+' / '+size(disk.total):'暂不可用');
+  var bar=document.getElementById('disk-bar'), value=disk&&disk.total>0?100*disk.used/disk.total:0;
+  if(bar.value!==value)bar.value=value;
+  setText(document.getElementById('memory'),memory?memory.percent+'%':'—');
+  var memoryKnown=memory&&memory.total>0&&memory.used>=0;
+  setText(document.getElementById('memory-used'),memoryKnown?size(memory.used)+' / '+(memory.total%1073741824===0?memory.total/1073741824+' GB':size(memory.total)):'暂不可用');
+  var memoryRow=document.getElementById('memory-row'), memoryTitle=memoryKnown&&memory.available>=0?'可用 '+size(memory.available)+'（含可回收缓存）':'';
+  if(memoryRow.title!==memoryTitle)memoryRow.title=memoryTitle;
+  var memoryBar=document.getElementById('memory-bar'), memoryValue=memoryKnown?Math.min(100,100*memory.used/memory.total):0;
+  if(memoryBar.value!==memoryValue)memoryBar.value=memoryValue;
+  var high=String(!!memoryKnown&&memoryValue>=90);if(memoryBar.dataset.high!==high)memoryBar.dataset.high=high;
+  var low=disk&&disk.free/disk.total<0.1;
+  setText(document.getElementById('health-text'),low?'空间不足':(disk&&memory?'运行正常':'状态未就绪'));
+  var color=low?'rgb(238, 175, 85)':'';if(health.style.color!==color)health.style.color=color;
+  renderApps(data.apps||[]);
+}
+</script></body></html>

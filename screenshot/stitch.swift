@@ -8,12 +8,16 @@ let N_COLS = 256   // 每行取这么多列做指纹；够密才能抓到文字�
 let MIN_OVERLAP = 200      // 相邻帧至少重叠这么多像素行
 var gExpectedScroll = 0    // 命令滚动量(像素)；把匹配范围限制在期望值附近，避免在重复图案上锁错
 
-struct Frame { let cg: CGImage; let sig: [[Double]]; let w: Int; let h: Int }
+// 只保留指纹和路径；整帧图片在最后拼图时才临时读入，避免几十上百帧同时占着内存。
+struct Frame { let path: String; let sig: [[Float]]; let w: Int; let h: Int }
+func frameImage(_ path: String) -> CGImage? {
+    NSImage(contentsOfFile: path)?.cgImage(forProposedRect: nil, context: nil, hints: nil)
+}
 
 // 把 RGBA 像素缓冲压成每行 N 个采样点的【亮度+梯度】混合指纹
 // 亮度：抓行的明暗(随机纹理类有效)；梯度：抓字的边缘形状(文字行更易区分)
 // 两者拼起来作为 2*N_COLS 长的向量，文字和图都能稳定匹配
-func buildSig(_ buf: [UInt8], _ w: Int, _ h: Int) -> [[Double]] {
+func buildSig(_ buf: [UInt8], _ w: Int, _ h: Int) -> [[Float]] {
     let bpr = w * 4
     // 先把整张图按"亮度灰度"压成单通道(用临时数组)
     var L = [Double](repeating: 0, count: w * h)
@@ -27,14 +31,15 @@ func buildSig(_ buf: [UInt8], _ w: Int, _ h: Int) -> [[Double]] {
     let cols = (0..<N_COLS).map { min(w - 2, max(2, Int((Double($0) + 0.5) / Double(N_COLS) * Double(w)))) }
     let lumaOnly = ProcessInfo.processInfo.environment["STITCH_LUMA"] != nil   // 可对比：纯亮度 vs 混合
     let dim = lumaOnly ? N_COLS : N_COLS * 2
-    var sig = [[Double]](repeating: [Double](repeating: 0, count: dim), count: h)
+    // 指纹用单精度保存（占内存减半，超长截图不再吃光内存）；计算距离时仍按双精度累加。
+    var sig = [[Float]](repeating: [Float](repeating: 0, count: dim), count: h)
     for y in 0..<h {
         for (ci, x) in cols.enumerated() {
-            sig[y][ci] = L[y * w + x]                                          // 亮度部分
+            sig[y][ci] = Float(L[y * w + x])                                   // 亮度部分
             if !lumaOnly && y > 0 && y < h - 1 {
                 let dx = abs(L[y * w + x + 1] - L[y * w + x - 1])
                 let dy = abs(L[(y + 1) * w + x] - L[(y - 1) * w + x])
-                sig[y][N_COLS + ci] = (dx + dy) * 2.5                          // 梯度部分(放大权重)
+                sig[y][N_COLS + ci] = Float((dx + dy) * 2.5)                   // 梯度部分(放大权重)
             }
         }
     }
@@ -55,6 +60,7 @@ func decodeRGBA(_ path: String) -> (px: [UInt8], w: Int, h: Int)? {
 }
 
 func loadFrame(_ path: String) -> Frame? {
+  return autoreleasepool { () -> Frame? in
     guard let img = NSImage(contentsOfFile: path),
           let cg = img.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
     let w = cg.width, h = cg.height, bpr = w * 4
@@ -63,23 +69,24 @@ func loadFrame(_ path: String) -> Frame? {
     guard let ctx = CGContext(data: &buf, width: w, height: h, bitsPerComponent: 8, bytesPerRow: bpr,
             space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
     ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
-    return Frame(cg: cg, sig: buildSig(buf, w, h), w: w, h: h)
+    return Frame(path: path, sig: buildSig(buf, w, h), w: w, h: h)
+  }
 }
 
-func rowDist(_ a: [Double], _ b: [Double]) -> Double {
-    var d = 0.0; let n = a.count; for k in 0..<n { d += abs(a[k] - b[k]) }; return d
+func rowDist(_ a: [Float], _ b: [Float]) -> Double {
+    var d = 0.0; let n = a.count; for k in 0..<n { d += Double(abs(a[k] - b[k])) }; return d
 }
 
-func rowDistLuma(_ a: [Double], _ b: [Double]) -> Double {
+func rowDistLuma(_ a: [Float], _ b: [Float]) -> Double {
     let n = min(N_COLS, min(a.count, b.count))
     var d = 0.0
-    for k in 0..<n { d += abs(a[k] - b[k]) }
+    for k in 0..<n { d += Double(abs(a[k] - b[k])) }
     return d / Double(max(1, n))
 }
 
 // 固定不动的行(头/尾/侧栏)标记，不参与匹配
 // 阈值按指纹长度比例：原 N_COLS=256 阈值 20 → 现 2*N_COLS=512+梯度2.5x权重 → 阈值 60
-func staticRows(_ prev: [[Double]], _ cur: [[Double]], _ h: Int) -> [Bool] {
+func staticRows(_ prev: [[Float]], _ cur: [[Float]], _ h: Int) -> [Bool] {
     var stat = [Bool](repeating: false, count: h)
     let thr = (prev.first?.count ?? N_COLS) >= N_COLS * 2 ? 60.0 : 20.0   // 自适应:混合指纹用60,纯亮度用20
     for r in 0..<h { stat[r] = rowDist(cur[r], prev[r]) < thr }
@@ -88,7 +95,7 @@ func staticRows(_ prev: [[Double]], _ cur: [[Double]], _ h: Int) -> [Bool] {
 
 // 在偏移 s 处的匹配代价(越小越吻合)。只比较固定的 K 行(cur 顶部 K 行 ↔ prev 第 s..s+K 行)，
 // 这样不同偏移用“同等行数”比较，消除“偏移越大重叠越少→平均代价碰巧偏低”的系统性偏向。
-func scrollCost(_ prev: [[Double]], _ cur: [[Double]], _ stat: [Bool], _ h: Int, _ s: Int, _ K: Int) -> Double {
+func scrollCost(_ prev: [[Float]], _ cur: [[Float]], _ stat: [Bool], _ h: Int, _ s: Int, _ K: Int) -> Double {
     if s < 1 || s + K > h { return Double.greatestFiniteMagnitude }
     var cost = 0.0, cnt = 0, r = 0
     while r < K {
@@ -98,12 +105,16 @@ func scrollCost(_ prev: [[Double]], _ cur: [[Double]], _ stat: [Bool], _ h: Int,
     return cnt > max(20, K / 15) ? cost / Double(cnt) : Double.greatestFiniteMagnitude
 }
 
-func fullScrollCost(_ prev: [[Double]], _ cur: [[Double]], _ stat: [Bool], _ h: Int, _ s: Int) -> Double {
-    if s < 1 || s >= h - 8 { return Double.greatestFiniteMagnitude }
+func fullScrollCost(_ prev: [[Float]], _ cur: [[Float]], _ stat: [Bool], _ h: Int, _ s: Int, rowStep: Int = 4) -> Double {
+    if s < 0 || s >= h - 8 { return Double.greatestFiniteMagnitude }
     let K = h - s
     var cost = 0.0, weightSum = 0.0, cnt = 0
-    var r = 8
-    while r < K - 8 {
+    // Exclude stationary edge bands, not individual unchanged rows: dropping those
+    // rows can hide a sparse paragraph's unmatched edges and accept a wrong shift.
+    let top = stat.firstIndex(of: false) ?? h
+    let bottom = stat.lastIndex(of: false) ?? -1
+    var r = max(8, top)
+    while r < min(K - 8, bottom - s + 1) {
         let energy = (gradientEnergy(cur[r]) + gradientEnergy(prev[r + s])) * 0.5
         if energy > 0.8 {
             let weight = min(8.0, 1.0 + energy / 10.0)
@@ -111,25 +122,37 @@ func fullScrollCost(_ prev: [[Double]], _ cur: [[Double]], _ stat: [Bool], _ h: 
             weightSum += weight
             cnt += 1
         }
-        r += 4
+        r += rowStep
     }
-    return cnt > max(18, K / 28) && weightSum > 0 ? cost / weightSum : Double.greatestFiniteMagnitude
+    return cnt >= (s == 0 ? 1 : 3) && weightSum > 0 ? cost / weightSum : Double.greatestFiniteMagnitude
 }
 
-func findScrollFull(_ prev: [[Double]], _ cur: [[Double]], _ stat: [Bool], _ h: Int, _ minS: Int, _ maxS: Int) -> (Int, Double) {
+func findScrollFull(_ prev: [[Float]], _ cur: [[Float]], _ stat: [Bool], _ h: Int, _ minS: Int, _ maxS: Int) -> (Int, Double) {
     let lim = min(maxS, h - MIN_OVERLAP)
+    let features = (0..<h).reduce(0) { count, row in
+        count + (!stat[row] && max(gradientEnergy(prev[row]), gradientEnergy(cur[row])) > 0.8 ? 1 : 0)
+    }
+    let sampleStep = features < 96 ? 1 : 4
     var bestS = -1, bestCost = Double.greatestFiniteMagnitude
     var s = max(4, minS)
     while s <= lim {
-        let c = fullScrollCost(prev, cur, stat, h, s)
+        let c = fullScrollCost(prev, cur, stat, h, s, rowStep: sampleStep)
         if c < bestCost { bestCost = c; bestS = s }
         s += 1
+    }
+    if bestS > 0 {
+        let lo = max(max(4, minS), bestS - 3), hi = min(lim, bestS + 3)
+        bestCost = Double.greatestFiniteMagnitude
+        for candidate in lo...hi {
+            let cost = fullScrollCost(prev, cur, stat, h, candidate, rowStep: 1)
+            if cost < bestCost { bestS = candidate; bestCost = cost }
+        }
     }
     return (bestS > 0 ? bestS : 0, bestCost)
 }
 
 // 在 [minS,maxS] 内找最吻合的滚动量，返回(滚动量, 代价)。K=最大偏移处的重叠行数(全程统一)
-func findScroll(_ prev: [[Double]], _ cur: [[Double]], _ stat: [Bool], _ h: Int, _ minS: Int, _ maxS: Int) -> (Int, Double) {
+func findScroll(_ prev: [[Float]], _ cur: [[Float]], _ stat: [Bool], _ h: Int, _ minS: Int, _ maxS: Int) -> (Int, Double) {
     let lim = min(maxS, h - MIN_OVERLAP)
     let K = max(MIN_OVERLAP, h - lim)
     var bestS = -1, bestCost = Double.greatestFiniteMagnitude
@@ -142,14 +165,14 @@ func findScroll(_ prev: [[Double]], _ cur: [[Double]], _ stat: [Bool], _ h: Int,
     return (bestS > 0 ? bestS : 0, bestCost)
 }
 
-func gradientEnergy(_ row: [Double]) -> Double {
+func gradientEnergy(_ row: [Float]) -> Double {
     if row.count >= N_COLS * 2 {
         var s = 0.0
-        for v in row[N_COLS..<row.count] { s += v }
+        for v in row[N_COLS..<row.count] { s += Double(v) }
         return s / Double(row.count - N_COLS)
     }
     var s = 0.0
-    for i in 1..<row.count { s += abs(row[i] - row[i - 1]) }
+    for i in 1..<row.count { s += Double(abs(row[i] - row[i - 1])) }
     return s / Double(max(1, row.count - 1))
 }
 
@@ -200,7 +223,7 @@ func loadDeltaPriors(framePath: String, count: Int) -> [Int]? {
     return values.count >= count ? Array(values.prefix(count)) : nil
 }
 
-func estimateShiftSigs(_ aSig: [[Double]], _ bSig: [[Double]], _ h: Int, _ expected: Int) -> Int {
+func estimateShiftSigs(_ aSig: [[Float]], _ bSig: [[Float]], _ h: Int, _ expected: Int) -> Int {
     let stat = staticRows(aSig, bSig, h)
     let maxS = h - MIN_OVERLAP
     if maxS <= 8 { return 0 }
@@ -221,12 +244,10 @@ func estimateShift(_ aPath: String, _ bPath: String, _ expected: Int) -> Int {
     return estimateShiftSigs(a.sig, b.sig, a.h, expected)
 }
 
-// 探针：一次调用同时给出「画面变化千分比」和「滚动位移」。抓拍循环每帧都要这两个数，
-// 分两个进程(imgdiff+--shift)各解码一遍图太慢；且画面几乎没变(<10‰)时直接跳过位移搜索(到底时的快路径)。
-// 变化像素的判定标准与 imgdiff 完全一致(隔像素抽样、RGB差和>36)，Lua 侧阈值可直接沿用。
+// 区分可靠位移、静止和不确定匹配；不能以整屏变化比例判断稀疏正文是否滚动。
 func probe(_ aPath: String, _ bPath: String, _ expected: Int) {
     guard let A = decodeRGBA(aPath), let B = decodeRGBA(bPath), A.w == B.w, A.h == B.h else {
-        print("DIFF 1000 SHIFT 0"); return
+        fputs("Cannot read matching capture frames\n", stderr); exit(1)
     }
     let n = A.w * A.h
     var changed = 0, cnt = 0
@@ -239,10 +260,34 @@ func probe(_ aPath: String, _ bPath: String, _ expected: Int) {
         idx += 2; cnt += 1
     }
     let diff = Int(Double(changed) * 1000.0 / Double(max(cnt, 1)))
-    if diff < 10 { print("DIFF \(diff) SHIFT 0"); return }
+    if changed == 0 { print("DIFF \(diff) SHIFT 0 STATE still"); return }
     let aSig = buildSig(A.px, A.w, A.h)
     let bSig = buildSig(B.px, B.w, B.h)
-    print("DIFF \(diff) SHIFT \(estimateShiftSigs(aSig, bSig, A.h, expected))")
+    let stat = staticRows(aSig, bSig, A.h)
+    let shift = estimateShiftSigs(aSig, bSig, A.h, expected)
+    let baseline = fullScrollCost(aSig, bSig, stat, A.h, 0, rowStep: 1)
+    let aligned = fullScrollCost(aSig, bSig, stat, A.h, shift, rowStep: 1)
+    // Sparse text needs little pixel coverage, but must match at both displaced positions.
+    // A blinking caret at the bottom must not look like another repeated table row.
+    var evidence = 0
+    if shift >= 4 && baseline < Double.greatestFiniteMagnitude && baseline > 0.15
+        && aligned <= max(2, baseline * 0.55) {
+        for r in 8..<(A.h - shift - 8) {
+            if !stat[r] && !stat[r + shift] && gradientEnergy(bSig[r]) > 0.8
+                && gradientEnergy(aSig[r + shift]) > 0.8 {
+                let match = rowDistLuma(bSig[r], aSig[r + shift])
+                let stationary = rowDistLuma(bSig[r], aSig[r])
+                if match < max(2, min(8, baseline * 0.5)) && stationary > max(0.25, match * 2) {
+                    evidence += 1
+                }
+            }
+        }
+    }
+    let moved = evidence >= 3
+    if ProcessInfo.processInfo.environment["STITCH_DEBUG"] != nil {
+        fputs("motion shift=\(shift) baseline=\(baseline) aligned=\(aligned) evidence=\(evidence)\n", stderr)
+    }
+    print("DIFF \(diff) SHIFT \(moved ? shift : 0) STATE \(moved ? "moved" : "uncertain")")
 }
 
 // 找“真正在滚动的正文栏”的左右边界：对比相邻两帧，固定不动的贴边浮窗/侧栏(整列几乎不变)被排除
@@ -276,7 +321,11 @@ func scrollingBand(_ a: CGImage, _ b: CGImage) -> (Int, Int) {
 
 func stitchToPNG(_ paths: [String], _ outPath: String) -> Int {
     var frames: [Frame] = []
-    for p in paths { if let f = loadFrame(p) { frames.append(f) } }
+    for p in paths {
+        guard let f = loadFrame(p) else { return 0 }
+        if let first = frames.first, first.w != f.w || first.h != f.h { return 0 }
+        frames.append(f)
+    }
     guard let first = frames.first else { return 0 }
     let w = first.w, h = first.h
     let expected = gExpectedScroll > 0 ? max(8, min(h - MIN_OVERLAP, gExpectedScroll)) : 0
@@ -374,20 +423,29 @@ func stitchToPNG(_ paths: [String], _ outPath: String) -> Int {
     NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = ctx
     let cg = ctx.cgContext   // 底部为原点, 1 单位=1 像素
     var dstTop = 0
+    var loaded: (index: Int, image: CGImage)?
     for seg in segments {
         let segH = seg.end - seg.start
-        if let crop = frames[seg.frame].cg.cropping(to: CGRect(x: 0, y: seg.start, width: w, height: segH)) {
-            cg.draw(crop, in: CGRect(x: 0, y: totalH - dstTop - segH, width: w, height: segH))
+        autoreleasepool {
+            if loaded?.index != seg.frame {
+                loaded = nil                                   // 先释放上一帧，再读下一帧
+                if let image = frameImage(frames[seg.frame].path) { loaded = (seg.frame, image) }
+            }
+            if let image = loaded?.image, let crop = image.cropping(to: CGRect(x: 0, y: seg.start, width: w, height: segH)) {
+                cg.draw(crop, in: CGRect(x: 0, y: totalH - dstTop - segH, width: w, height: segH))
+            }
         }
         dstTop += segH
     }
+    loaded = nil
     NSGraphicsContext.restoreGraphicsState()
     // 检测重复段,写到 .dupes 给用户在编辑器里一键裁(自动裁会移位制造新错位,实测反而更糟,故不自动裁)
     let dupes = detectDuplicates(rep, h: h, w: w)
     let payload = dupes.map { "y=\($0.y) off=\($0.off) sim=\($0.sim)" }.joined(separator: "\n")
     try? payload.write(toFile: outPath + ".dupes", atomically: true, encoding: .utf8)
     guard let png = rep.representation(using: .png, properties: [:]) else { return 0 }
-    try? png.write(to: URL(fileURLWithPath: outPath))
+    do { try png.write(to: URL(fileURLWithPath: outPath), options: .atomic) }
+    catch { fputs("Cannot save stitched image: \(error)\n", stderr); return 0 }
     return rep.pixelsHigh
 }
 
@@ -560,6 +618,7 @@ if args.contains("--selftest") {
         .filter { $0.hasPrefix("frame_") && ($0.hasSuffix(".tiff") || $0.hasSuffix(".png")) }.sorted().map { args[1] + "/" + $0 }
     let h = stitchToPNG(files, args[2])
     print(h > 0 ? "拼接完成: \(args[2])  高度 \(h)px  (帧数 \(files.count))" : "拼接失败")
+    if h <= 0 { exit(1) }
 } else {
     print("用法: stitch <帧目录> <输出png>  或  stitch --selftest")
 }

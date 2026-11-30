@@ -1,0 +1,12 @@
+{
+  "name": "volume-eject",
+  "displayName": "嗷嗷小盒 · 外接盘推出",
+  "version": "1.1.0",
+  "publisher": "aoao-toolkit",
+  "description": "在用户确认弹出外接盘时，关闭该盘上已保存的编辑器标签。",
+  "engines": { "vscode": "^1.85.0" },
+  "extensionKind": ["ui"],
+  "activationEvents": ["onStartupFinished"],
+  "capabilities": { "untrustedWorkspaces": { "supported": true } },
+  "main": "./extension.js"
+}

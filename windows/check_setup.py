@@ -13,7 +13,7 @@ def http_post(url, obj, timeout=120):
         return json.loads(r.read())
 
 print("=" * 48)
-print(" 本地 AI 工具集 · Windows 实验版环境检查")
+print(" 嗷嗷小盒 · Windows 实验版环境检查")
 print("=" * 48)
 print("Python :", sys.version.split()[0])
 print("系统   :", platform.platform())

@@ -19,26 +19,42 @@ def load_config():
         return json.load(f)
 
 
-def ask(prompt, model, system=None, base_url="http://localhost:11434"):
+def ask(
+    prompt,
+    model,
+    system=None,
+    base_url="http://localhost:11434",
+    timeout=180,
+    response_format=None,
+    temperature=0.3,
+    *,
+    open_url=urllib.request.urlopen,
+    max_tokens=None,
+):
     messages = []
     if system:
         messages.append({"role": "system", "content": system})
     messages.append({"role": "user", "content": prompt})
-    payload = json.dumps({
+    payload = {
         "model": model,
         "messages": messages,
         "stream": False,
         # 关闭思考输出，工具场景只要最终结果
         "think": False,
-        "options": {"temperature": 0.3},
-    }).encode("utf-8")
+        "options": {"temperature": temperature},
+    }
+    if response_format is not None:
+        payload["format"] = response_format
+    if max_tokens is not None:
+        payload["options"]["num_predict"] = max_tokens
+    payload = json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(
         base_url.rstrip("/") + "/api/chat",
         data=payload,
         headers={"Content-Type": "application/json"},
     )
-    with urllib.request.urlopen(req, timeout=180) as resp:
-        data = json.loads(resp.read().decode("utf-8"))
+    with open_url(req, timeout=timeout) as resp:
+        data = json.loads(resp.read().decode("utf-8", errors="replace"))
     import re
     content = data.get("message", {}).get("content", "")
     # 万一思考标记漏到正文，清掉
@@ -53,6 +69,9 @@ def main():
     ap.add_argument("--system", help="自定义系统提示词（覆盖 preset）")
     ap.add_argument("--model", default=cfg["models"]["text"])
     ap.add_argument("--infile", help="从文件读取待处理文本（优先于 stdin）")
+    ap.add_argument("--timeout", type=float, default=180, help="Ollama 请求超时秒数")
+    ap.add_argument("--format-schema", help="Ollama 结构化输出使用的 JSON Schema 文件")
+    ap.add_argument("--temperature", type=float, default=0.3, help="模型采样温度")
     args = ap.parse_args()
 
     system = args.system
@@ -60,15 +79,27 @@ def main():
         system = cfg.get("presets", {}).get(args.preset)
 
     if args.infile:
-        with open(args.infile, "r", encoding="utf-8") as f:
+        with open(args.infile, "r", encoding="utf-8", errors="replace") as f:
             text = f.read().strip()
     else:
-        text = sys.stdin.read().strip()
+        text = sys.stdin.buffer.read().decode("utf-8", errors="replace").strip()
     if not text:
         sys.exit(0)
 
     try:
-        out = ask(text, args.model, system, cfg["models"]["base_url"])
+        response_format = None
+        if args.format_schema:
+            with open(args.format_schema, "r", encoding="utf-8", errors="replace") as f:
+                response_format = json.load(f)
+        out = ask(
+            text,
+            args.model,
+            system,
+            cfg["models"]["base_url"],
+            args.timeout,
+            response_format,
+            args.temperature,
+        )
         sys.stdout.write(out)
     except Exception as e:
         sys.stderr.write("LLM 调用失败: %s\n" % e)
